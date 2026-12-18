@@ -1,0 +1,13 @@
+{
+  "name": "tracker-continuity",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Opt-in, project-scoped OpenCode startup and incremental checkpoint workflow for Tracker.",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

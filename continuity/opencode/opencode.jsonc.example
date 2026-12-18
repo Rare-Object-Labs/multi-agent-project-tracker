@@ -1,0 +1,24 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // PROJECT-SCOPED ONLY. Merge these keys into a project's existing
+  // .opencode/opencode.jsonc. Never add personal Tracker settings to the
+  // global config for unrelated business projects.
+  "instructions": [".opencode/continuity/instructions.md"],
+  // Plugins under .opencode/plugins/ are discovered automatically; no
+  // "plugins" entry is needed (and a "./" path would resolve from .opencode/).
+  "mcp": {
+    "servers": {
+      "tracker": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8770/mcp",
+        "oauth": false,
+        "protocol": "legacy",
+        "headers": {
+          // The token stays in a file outside the repository.
+          "Authorization": "Bearer {file:~/.secrets/tracker-token}",
+          "X-Actor": "{env:TRACKER_ACTOR}"
+        }
+      }
+    }
+  }
+}

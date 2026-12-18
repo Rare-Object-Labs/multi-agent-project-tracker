@@ -1,0 +1,2134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tracker</title>
+<script src="/static/marked.min.js"></script>
+<script src="/static/purify.min.js"></script>
+<style>
+  :root {
+    --bg:#0f1115;
+    --panel:#171a21;
+    --border:#262b36;
+    --fg:#d7dce5;
+    --muted:#8a93a3;
+    --accent:#6ea8fe;
+    --lock:#e0a458;
+    --input-bg:#0c0e12;
+    --btn-bg:#222733;
+    --btn-hover-bg:#2b3240;
+    --item-hover-bg:#1d2230;
+    --item-active-bg:#202739;
+    --link:#6ea8fe;
+    --link-visited:#c398ff;
+  }
+  :root.light-mode {
+    --bg:#f8f9fa;
+    --panel:#ffffff;
+    --border:#dee2e6;
+    --fg:#212529;
+    --muted:#6c757d;
+    --accent:#0d6efd;
+    --lock:#d97706;
+    --input-bg:#e9ecef;
+    --btn-bg:#f8f9fa;
+    --btn-hover-bg:#e9ecef;
+    --item-hover-bg:#f1f3f5;
+    --item-active-bg:#e8f0fe;
+    --link:#0d6efd;
+    --link-visited:#6f42c1;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; color:var(--fg); background:var(--bg); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; gap:.6rem; align-items:center; padding:.55rem .8rem; background:var(--panel); border-bottom:1px solid var(--border); }
+  header h1 { font-size:15px; margin:0 .5rem 0 0; font-weight:600; letter-spacing:.5px; }
+  header input, header select { background:var(--input-bg); border:1px solid var(--border); color:var(--fg); border-radius:6px; padding:.35rem .5rem; font-size:13px; }
+  header select { cursor:pointer; max-width:170px; text-overflow:ellipsis; }
+  header select:focus, header input:focus { outline:none; border-color:var(--accent); }
+  header select option { background:var(--panel); color:var(--fg); }
+  #q { flex:1; }
+  #actor { width:140px; }
+  #token { width:170px; }
+  button { background:var(--btn-bg); color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:.35rem .6rem; cursor:pointer; }
+  button:hover { background:var(--btn-hover-bg); }
+  main { flex:1; display:flex; min-height:0; }
+  #sidebar { width:300px; border-right:1px solid var(--border); display:flex; flex-direction:column; background:var(--panel); }
+  body.no-sidebar #sidebar { display: none; }
+  #sidebar-edge { flex:0 0 24px; padding-top:.55rem; background:var(--panel); border-right:1px solid var(--border); }
+  #sidebar-toggle { width:100%; height:32px; padding:0; border:0; border-radius:0; background:transparent; color:var(--muted); font-size:24px; line-height:1; }
+  #sidebar-toggle:hover { background:var(--btn-hover-bg); color:var(--fg); }
+  #sidebar-toggle:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  #filter-container {
+    padding: .55rem .7rem;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: .4rem;
+  }
+  #filter { width:100%; background:var(--input-bg); border:1px solid var(--border); color:var(--fg); border-radius:6px; padding:.35rem .5rem; font-size:13px; }
+  .sort-controls {
+    display: flex;
+    gap: .4rem;
+    align-items: center;
+  }
+  .sort-btn-group {
+    display: flex;
+    gap: 2px;
+    flex: 1;
+  }
+  .sort-toggle {
+    flex: 1;
+    width: auto !important;
+  }
+  #sort-dir {
+    width: 24px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0 2px 0;
+    font-size: 13px;
+    border-radius: 6px;
+    line-height: 1;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+  }
+  #filter:focus { outline:none; border-color:var(--accent); }
+  #list { flex:1; overflow:auto; }
+  mark.highlight { background:rgba(110, 168, 254, 0.25); color:#9ec5fe; border-radius:2px; padding:0 1px; }
+  :root.light-mode mark.highlight { background:rgba(13, 110, 253, 0.15); color:var(--accent); }
+  .item { padding:.5rem .7rem; border-bottom:1px solid var(--border); cursor:pointer; }
+  .item:hover { background:var(--item-hover-bg); }
+  .item.active { background:var(--item-active-bg); border-left:2px solid var(--accent); }
+  .item .title { font-weight:600; }
+  .item .meta { color:var(--muted); font-size:12px; display:flex; gap:.4rem; align-items:center; flex-wrap:wrap; }
+  .badge { font-size:10.5px; padding:.05rem .35rem; border-radius:4px; border:1px solid var(--border); color:var(--muted); }
+  .lock { color:var(--lock); border-color:var(--lock); }
+  #view { flex:1; overflow:auto; padding:1.2rem 1.6rem; }
+  #docmeta { color:var(--muted); font-size:12px; margin-bottom:1rem; padding-bottom:.6rem; border-bottom:1px solid var(--border); display:flex; gap:.7rem; flex-wrap:wrap; align-items:center; }
+  #doc-actions { display:flex; align-items:center; gap:.7rem; margin-left:auto; }
+  #rawbtn { display:inline-flex; align-items:center; gap:.45rem; padding:.15rem 0; border:0; background:transparent; font:inherit; color:var(--muted); white-space:nowrap; }
+  #rawbtn .switch-track { position:relative; width:30px; height:16px; border-radius:8px; background:var(--border); }
+  #rawbtn .switch-thumb { position:absolute; width:12px; height:12px; top:2px; left:2px; border-radius:50%; background:var(--fg); }
+  #rawbtn[aria-checked="true"] .switch-track { background:var(--accent); }
+  #rawbtn[aria-checked="true"] .switch-thumb { transform:translateX(14px); background:var(--panel); }
+  #rawbtn[aria-checked="false"] .rendered-label, #rawbtn[aria-checked="true"] .raw-label { color:var(--fg); font-weight:600; }
+  #rawbtn:focus-visible { outline:2px solid var(--accent); outline-offset:4px; border-radius:3px; }
+  #copybtn { font:inherit; min-width:6.5em; padding:.2rem .5rem; white-space:nowrap; }
+  #copybtn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .md h1,.md h2,.md h3 { line-height:1.25; }
+  .md img { max-width:100%; height:auto; }
+  .attachment { margin:.2rem 0 1rem; }
+  .attachment img { max-width:100%; max-height:75vh; border:1px solid var(--border); border-radius:6px; background:var(--input-bg); }
+  .attachment iframe { width:100%; height:75vh; border:1px solid var(--border); border-radius:6px; }
+  .filecard { display:flex; align-items:center; gap:.8rem; padding:.7rem .9rem; border:1px solid var(--border); border-radius:6px; background:var(--panel); }
+  .filecard .icon { font-size:1.6rem; }
+  .filecard a { color:var(--accent); }
+  .card-preview img { max-height:140px; max-width:100%; border-radius:4px; }
+  .card-preview:has(img) { mask-image:none; -webkit-mask-image:none; max-height:none; }
+  #attachbtn, #embedbtn { font:inherit; padding:.2rem .5rem; white-space:nowrap; }
+  #view.dropping { outline:2px dashed var(--accent); outline-offset:-8px; }
+  #notice { position:fixed; bottom:1rem; right:1rem; max-width:32rem; padding:.6rem .9rem; border-radius:6px; background:var(--panel); border:1px solid var(--accent); box-shadow:0 2px 10px rgba(0,0,0,.25); display:none; z-index:50; max-height:70vh; overflow:auto; overflow-wrap:anywhere; }
+  #notice pre { white-space:pre-wrap; user-select:all; }
+  .md pre { background:var(--input-bg); border:1px solid var(--border); padding:.7rem; border-radius:6px; overflow:auto; }
+  .md code { background:var(--input-bg); padding:.1rem .3rem; border-radius:4px; }
+  .md pre code { background:none; padding:0; }
+  .rawview { background:var(--input-bg); border:1px solid var(--border); padding:.7rem; border-radius:6px; overflow:auto; white-space:pre-wrap; word-break:break-word; margin:0; }
+  .md table { border-collapse:collapse; } .md th,.md td { border:1px solid var(--border); padding:.3rem .5rem; }
+  .md blockquote { border-left:3px solid var(--border); margin:0; padding-left:.8rem; color:var(--muted); }
+  .md a { color: var(--link); text-decoration: none; }
+  .md a:hover { text-decoration: underline; }
+  .md a:visited { color: var(--link-visited); }
+  .empty { color:var(--muted); margin-top:3rem; text-align:center; }
+  .muted { color:var(--muted); }
+  #histbtn { cursor:pointer; }
+  #histbtn:hover { color:var(--accent); border-color:var(--accent); }
+  #histpanel:not(:empty) { margin-bottom:1rem; border:1px solid var(--border); border-radius:6px; }
+  .lrow { display:flex; gap:.6rem; align-items:center; padding:.35rem .55rem; border-bottom:1px solid var(--border); cursor:pointer; font-size:12.5px; }
+  .lrow:last-child { border-bottom:0; }
+  .lrow:hover { background:var(--item-hover-bg); }
+  .lrow.active { background:var(--item-active-bg); }
+  .lrow .title { font-weight:600; }
+  .badge.cur { color:var(--accent); border-color:var(--accent); }
+  .segmented-control {
+    display: flex;
+    position: relative;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px;
+    user-select: none;
+    font-size: 12px;
+    width: 130px;
+    height: 24px;
+    align-items: stretch;
+  }
+  .segmented-control input {
+    display: none;
+  }
+  .segmented-control label {
+    flex: 1;
+    text-align: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 2;
+    color: var(--muted);
+    transition: color 0.15s ease;
+  }
+  .segmented-control input:checked + label {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .segmented-control .slider {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    width: calc(50% - 2px);
+    background: var(--btn-bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    z-index: 1;
+  }
+  .segmented-control input#scope-folios:checked ~ .slider,
+  .segmented-control input#sort-alpha:checked ~ .slider {
+    transform: translateX(100%);
+  }
+  .desc { color:var(--muted); font-size:12px; margin-top:.15rem; }
+  .oldbanner { background:var(--item-active-bg); border:1px solid var(--accent); padding:.4rem .65rem; border-radius:6px; margin-bottom:1rem; font-size:13px; }
+  .oldbanner a { color:var(--link); cursor:pointer; }
+  
+  .folio-sublist {
+    margin-top: .4rem;
+    padding-left: 1.2rem;
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+  }
+  .sub-item {
+    padding: .3rem .4rem;
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
+    border-radius: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sub-item:hover {
+    color: var(--fg);
+    background: var(--item-hover-bg);
+  }
+  .sub-item.active {
+    color: var(--accent);
+    background: var(--btn-hover-bg);
+    font-weight: 600;
+  }
+  .folio-file-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: .8rem 1rem;
+    margin-bottom: .8rem;
+    cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+  .folio-file-card:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+    background: var(--item-hover-bg);
+  }
+  .card-header {
+    display: flex;
+    gap: .6rem;
+    align-items: center;
+    font-size: 13px;
+    margin-bottom: .4rem;
+  }
+  .card-preview {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.4;
+    white-space: pre-wrap;
+    max-height: 80px;
+    overflow: hidden;
+    position: relative;
+    mask-image: linear-gradient(to bottom, black 50%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, black 50%, transparent 100%);
+  }
+  .home { max-width: 820px; margin: 0 auto; padding: .4rem 0 2.5rem; }
+  .home-head { display: flex; flex-wrap: wrap; gap: .5rem .7rem; align-items: center; color: var(--muted); font-size: 12px; padding-bottom: .75rem; border-bottom: 1px solid var(--border); }
+  .home-head code { background: var(--input-bg); padding: .12rem .38rem; border-radius: 4px; color: var(--fg); }
+  .home-links { display: flex; gap: .8rem; margin-left: auto; }
+  .home-links a { color: var(--link); text-decoration: none; }
+  .home-links a:hover { text-decoration: underline; }
+  .home-title { font-size: 1.55rem; font-weight: 700; letter-spacing: -.01em; margin: 1.1rem 0 .35rem; }
+  .home-lede { color: var(--muted); margin: 0 0 1.5rem; font-size: 14.5px; max-width: 64ch; }
+  .home-section { margin: 1.6rem 0; }
+  .home-section h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 .65rem; font-weight: 600; }
+  .home-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: .85rem 1rem; }
+  .home-cmd-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .55rem; font-size: 12px; color: var(--muted); }
+  .home-copy { font: inherit; min-width: 5.5em; padding: .2rem .55rem; font-size: 12px; }
+  .home-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .home-cmd { background: var(--input-bg); border: 1px solid var(--border); border-radius: 6px; padding: .7rem .85rem; margin: 0; overflow-x: auto; font-size: 12.5px; line-height: 1.55; }
+  .home-note { color: var(--muted); font-size: 12.5px; margin: .6rem 0 0; line-height: 1.5; }
+  .home-note code, .home-card code, .home-concepts code, .home-footer code { background: var(--input-bg); padding: .08rem .3rem; border-radius: 4px; font-size: .92em; }
+  .home-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .75rem; }
+  .home-card h3 { font-size: 13.5px; margin: 0 0 .35rem; font-weight: 600; }
+  .home-card p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .home-concepts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .6rem .9rem; margin: 0; padding: .85rem 1rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+  .home-concept { font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .home-concept strong { color: var(--fg); font-weight: 600; }
+  .home-footer { margin-top: 2rem; padding-top: .9rem; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between; align-items: center; }
+  .home-footer-links { display: flex; gap: .9rem; }
+  .home-footer a { color: var(--link); text-decoration: none; }
+  .home-footer a:hover { text-decoration: underline; }
+  /* dashboard */
+  .dash { max-width: 1200px; margin: 0 auto; padding: .5rem 1rem 3rem; }
+  .dash-tabs { display: flex; gap: .4rem; flex-wrap: wrap; margin: .2rem 0 1rem; }
+  .dash-tab { border-radius: 999px; padding: .3rem .75rem; }
+  .dash-tab.active { border-color: var(--accent); color: var(--accent); background: var(--item-active-bg); }
+  .dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; }
+  .dash-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: .75rem .9rem; }
+  .dash-card .num { font-size: 1.55rem; font-weight: 700; line-height: 1.1; }
+  .dash-card .lbl { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+  .dash-card-link { display:block; color:inherit; text-decoration:none; cursor:pointer; }
+  .dash-card-link:hover { border-color: var(--accent); background: var(--item-hover-bg); }
+  .dash-card-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dash-section { margin: 1.35rem 0; }
+  .dash-section h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 .55rem; font-weight: 600; }
+  .dash-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .dash-table th, .dash-table td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .dash-table th { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
+  .dash-table tr.clickable:hover td { background: var(--item-hover-bg); cursor: pointer; }
+  .status { display: inline-block; padding: .05rem .4rem; border-radius: 999px; border: 1px solid currentColor; font-size: 11px; white-space: nowrap; }
+  .status-running { color:#4ade80; } .status-blocked { color:#f87171; }
+  .status-stale { color:#fbbf24; } .status-unknown { color:#a78bfa; }
+  .status-interrupted { color:#fb923c; } .status-queued { color:#60a5fa; }
+  .status-done { color:#34d399; } .status-failed { color:#f43f5e; } .status-superseded { color:#f59e0b; } .status-deferred { color:#a78bfa; } .status-cancelled { color:#94a3b8; } .status-awaiting_review { color:#fbbf24; } .status-awaiting_approval { color:#fb923c; }
+  .status-idle { color: var(--muted); }
+  .dash-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .45rem .9rem; font-size: 13px; margin: .6rem 0; }
+  .dash-meta .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  .dash-meta .v { overflow-wrap: anywhere; }
+  .dash-list { margin: .3rem 0; padding-left: 1.15rem; }
+  .dash-list li { margin: .15rem 0; }
+  .dash-crumbs { font-size: 12.5px; color: var(--muted); margin: 0 0 .6rem; }
+  .dash-crumbs a { color: var(--link); cursor: pointer; text-decoration: none; }
+  .dash-crumbs a:hover { text-decoration: underline; }
+  .dash-bar { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; margin: .4rem 0 1rem; }
+  .dash-chip { border-radius: 999px; padding: .2rem .6rem; font-size: 12px; }
+  .dash-toggle { display: inline-flex; align-items: center; gap: .35rem; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+  .dash-toggle input { margin: 0; }
+  .handoff-bar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .4rem 0; }
+  .handoff-row { border: 1px solid var(--border); background: var(--btn-bg); color: var(--fg); border-radius: 999px; padding: 0 .45rem; font-size: 11.5px; line-height: 1.6; cursor: pointer; }
+  .handoff-row:hover { background: var(--btn-hover-bg); }
+  #notice pre.handoff-prompt { white-space: pre-wrap; user-select: text; -webkit-user-select: text; max-height: 40vh; overflow: auto; }
+  .dash-chip.active { border-color: var(--accent); color: var(--accent); background: var(--item-active-bg); }
+  .dash-empty { color: var(--muted); padding: .8rem 0; }
+  .dash h1 { font-size: 1.35rem; margin: .2rem 0 .5rem; }
+  .dash h2 { font-size: 1.05rem; margin: 1rem 0 .4rem; }
+  .dash code { background: var(--input-bg); padding: .05rem .28rem; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="home" title="home / help">tracker</h1>
+  <div class="segmented-control">
+    <input type="radio" id="scope-all" name="scope" value="all" checked>
+    <label for="scope-all">docs</label>
+    <input type="radio" id="scope-folios" name="scope" value="folios">
+    <label for="scope-folios">folios</label>
+    <div class="slider"></div>
+  </div>
+  <select id="workspace" title="Switch workspace"></select>
+  <input id="q" placeholder="search…" autocomplete="off">
+  <input id="actor" placeholder="actor ID" autocomplete="off">
+  <input id="token" placeholder="bearer token (if set)" autocomplete="off">
+  <button id="dashboard-btn" title="Project dashboard">📊 dashboard</button>
+  <button id="help">? help</button>
+  <button id="theme-toggle" title="Toggle theme">☀️</button>
+  <button id="refresh">↻</button>
+</header>
+<noscript>
+  This is tracker's human web UI and needs JavaScript. Agents: use POST /mcp,
+  the JSON API (GET /docs, GET /folios), /openapi.yaml, or /llms.txt (also
+  served at this URL with ?format=md).
+</noscript>
+<main>
+  <div id="sidebar">
+    <div id="filter-container">
+      <input id="filter" placeholder="filter list…" autocomplete="off">
+      <div class="sort-controls">
+        <span class="muted" style="font-size: 12px;">sort:</span>
+        <div class="sort-btn-group">
+          <div class="segmented-control sort-toggle">
+            <input type="radio" id="sort-date" name="sort-type" value="date" checked>
+            <label for="sort-date">date</label>
+            <input type="radio" id="sort-alpha" name="sort-type" value="alpha">
+            <label for="sort-alpha">alpha</label>
+            <div class="slider"></div>
+          </div>
+          <button id="sort-dir" title="toggle sort direction">↓</button>
+        </div>
+      </div>
+    </div>
+    <div id="list"></div>
+  </div>
+  <div id="sidebar-edge">
+    <button id="sidebar-toggle" title="Hide sidebar" aria-label="Hide sidebar" aria-controls="sidebar" aria-expanded="true">‹</button>
+  </div>
+  <div id="view"></div>
+  <div id="notice" role="status"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const actorBox = $("#actor");
+actorBox.value = localStorage.getItem("tracker_actor") || "";
+actorBox.addEventListener("change", async () => {
+  localStorage.setItem("tracker_actor", actorBox.value.trim());
+  await loadWorkspaces();
+  loadList();
+  if (active) openDoc(active);
+  else if (activeFolio) openFolio(activeFolio);
+  else showHelp();
+});
+
+const tokenBox = $("#token");
+tokenBox.value = localStorage.getItem("tracker_token") || "";
+tokenBox.addEventListener("change", async () => {
+  localStorage.setItem("tracker_token", tokenBox.value.trim());
+  await loadWorkspaces();
+  loadList();
+  if (active) openDoc(active);
+  else if (activeFolio) openFolio(activeFolio);
+  else showHelp();
+});
+
+const workspaceSelect = $("#workspace");
+const urlWorkspace = new URLSearchParams(location.search).get("workspace") || "";
+let currentWorkspace = urlWorkspace || localStorage.getItem("tracker_workspace") || "";
+
+// The workspace lives in the URL, so a copied link opens in the workspace it was
+// copied from. The hash (#/doc/…) is left alone.
+function syncUrlWorkspace(ws) {
+  const params = new URLSearchParams(location.search);
+  if (ws) params.set("workspace", ws); else params.delete("workspace");
+  const search = params.toString();
+  const url = location.pathname + (search ? "?" + search : "") + location.hash;
+  if (url !== location.pathname + location.search + location.hash) history.replaceState(null, "", url);
+}
+
+// The server's default workspace: what a request without X-Workspace lands in.
+async function serverDefaultWorkspace() {
+  try {
+    const h = headers();
+    delete h["X-Workspace"];
+    const r = await fetch("/docs?limit=1&view=table", { headers: h });
+    return r.headers.get("X-Workspace") || "";
+  } catch (e) { return ""; }
+}
+
+function headers() {
+  const h = {};
+  const actor = actorBox.value.trim();
+  if (actor) h["X-Actor"] = actor;
+  const t = tokenBox.value.trim();
+  if (t) h["Authorization"] = "Bearer " + t;
+  const ws = (workspaceSelect && workspaceSelect.value) ? workspaceSelect.value.trim() : (currentWorkspace || "");
+  if (ws) h["X-Workspace"] = ws;
+  return h;
+}
+async function api(path) {
+  const r = await fetch(path, { headers: headers() });
+  if (!r.ok) throw new Error("HTTP " + r.status + " on " + path);
+  const serverWs = r.headers.get("X-Workspace");
+  if (serverWs && workspaceSelect && workspaceSelect.value !== serverWs) {
+    if ([...workspaceSelect.options].some(o => o.value === serverWs)) {
+      workspaceSelect.value = serverWs;
+      currentWorkspace = serverWs;
+      localStorage.setItem("tracker_workspace", serverWs);
+      syncUrlWorkspace(serverWs);
+    }
+  }
+  return r;
+}
+// apiAll walks a paged list endpoint to the end and returns the items under key.
+// The browser wants whole folios; agents get one small page by default.
+async function apiAll(path, key) {
+  const sep = path.includes("?") ? "&" : "?";
+  const items = [];
+  for (;;) {
+    const page = await (await api(`${path}${sep}limit=200&offset=${items.length}`)).json();
+    items.push(...page[key]);
+    if (!page[key].length || items.length >= page.total) return items;
+  }
+}
+
+async function loadWorkspaces() {
+  let res;
+  try {
+    res = await api("/workspaces");
+  } catch (e) {
+    try {
+      const h = headers();
+      delete h["X-Workspace"];
+      const r = await fetch("/workspaces", { headers: h });
+      if (r.ok) res = r;
+    } catch {}
+  }
+  if (!res) {
+    if (!workspaceSelect.children.length) {
+      const opt = document.createElement("option");
+      const val = currentWorkspace || "default";
+      opt.value = val;
+      opt.textContent = `ws: ${val}`;
+      workspaceSelect.appendChild(opt);
+    }
+    return;
+  }
+  try {
+    const { workspaces } = await res.json();
+    if (!workspaces || !workspaces.length) return;
+
+    // A browser that only ever saw the old built-in default follows the server's
+    // default; an explicit choice (or a ?workspace= link) is kept.
+    if (!urlWorkspace && currentWorkspace === "default") {
+      const serverDefault = await serverDefaultWorkspace();
+      if (serverDefault && serverDefault !== "default") currentWorkspace = serverDefault;
+    }
+    const prev = currentWorkspace || workspaceSelect.value;
+    workspaceSelect.innerHTML = "";
+
+    let selectedVal = "";
+    for (const ws of workspaces) {
+      const opt = document.createElement("option");
+      opt.value = ws.name;
+      opt.textContent = `ws: ${ws.name}`;
+      if (ws.description) opt.title = ws.description;
+      if (ws.name === prev) {
+        opt.selected = true;
+        selectedVal = ws.name;
+      }
+      workspaceSelect.appendChild(opt);
+    }
+
+    if (!selectedVal && workspaces.length > 0) {
+      const serverDefault = await serverDefaultWorkspace();
+      const defOpt = workspaces.find(w => w.name === serverDefault) || workspaces.find(w => w.name === "default") || workspaces[0];
+      workspaceSelect.value = defOpt.name;
+      selectedVal = defOpt.name;
+    }
+    currentWorkspace = selectedVal;
+    localStorage.setItem("tracker_workspace", currentWorkspace);
+    syncUrlWorkspace(currentWorkspace);
+  } catch (e) {}
+}
+
+workspaceSelect.addEventListener("change", () => {
+  currentWorkspace = workspaceSelect.value;
+  localStorage.setItem("tracker_workspace", currentWorkspace);
+  syncUrlWorkspace(currentWorkspace);
+  active = activeSlug = activeFolio = null;
+  setRoute("");
+  loadList();
+  showHelp();
+});
+
+let active = null, activeSlug = null, activeFolio = null, scope = "all";
+let activeDoc = null;
+function human(n) { n = +n || 0; return n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " kb"; }
+
+// --- routing -----------------------------------------------------------------
+// The URL mirrors what you're looking at, so a view can be shared or reopened on
+// another machine: #/doc/<slug>, #/doc/<slug>?v=<version> (a past version) and
+// #/folio/<slug>. Slugs, not UUIDs — a UUID in
+// a URL tells a human nothing. Hash-based because the SPA is only served at "/",
+// so a real path would 404 on reload.
+//
+// Folio-file slugs contain "/" (folio/file.md), so encode per segment: that keeps
+// the slash readable as a separator while still escaping spaces and the like.
+const encSlug = s => String(s).split("/").map(encodeURIComponent).join("/");
+const decSlug = s => String(s).split("/").map(decodeURIComponent).join("/");
+
+// Attachments: anything that isn't text is stored byte for byte and shown as an
+// image, a PDF or a download card. Mirrors isTextType on the server.
+const mediaType = ct => (ct || "").split(";")[0].trim().toLowerCase();
+const isImage = ct => mediaType(ct).startsWith("image/");
+const isText = ct => !ct || (!isImage(ct) && /^(text\/|application\/(json|xml|yaml|x-yaml|toml|javascript|x-ndjson|sql)$)|\+(json|xml|yaml)$/.test(mediaType(ct)));
+// Only these formats may open as a page or use a same-origin blob preview.
+const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/apng"]);
+const canOpenFile = ct => mediaType(ct) === "application/pdf" || rasterTypes.has(mediaType(ct));
+const fileIcon = ct => isText(ct) ? "📄" : isImage(ct) ? "🖼" : "📎";
+const wsParam = () => { const ws = headers()["X-Workspace"]; return ws ? "?workspace=" + encodeURIComponent(ws) : ""; };
+// By UUID, like the server's embeds: survives renames and needs no slug escaping.
+const rawSrc = d => "/docs/" + encodeURIComponent(d.id) + "/raw" + wsParam();
+// Markdown link parts: a destination with nothing that ends or breaks it, and a
+// label escaped just enough to stay one label. Image alt text is shown verbatim
+// (marked keeps other backslashes there); link text also needs emphasis escaped.
+const mdDest = u => u.replace(/[\s()<>\\`]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"));
+const mdLabel = (t, image) => String(t).replace(/\s+/g, " ").replace(image ? /[\\\[\]]/g : /[\\\[\]*_`]/g, "\\$&");
+function embedFor(d, src = rawSrc(d)) {
+  const image = isImage(d.content_type);
+  return `${image ? "!" : ""}[${mdLabel(d.title || d.slug.split("/").pop(), image)}](${mdDest(src)})`;
+}
+
+// Files are fetched with the UI's own headers: bearer token, actor (servers with
+// REQUIRE_ACTOR gate reads on it) and workspace. An <img>, <iframe> or link can
+// send none of those, so they get a blob: URL instead. One fetch per URL per view;
+// the URLs are revoked when the view changes.
+let fileCache = new Map();
+function releaseFiles() {
+  for (const p of fileCache.values()) p.then(f => f.url && URL.revokeObjectURL(f.url), () => {});
+  fileCache = new Map();
+}
+// The server honours X-Workspace over ?workspace=, so a URL that names its
+// workspace (an embed from another workspace) must send that one, not the UI's.
+function fileHeaders(src) {
+  const h = headers();
+  const ws = new URL(src, location.origin).searchParams.get("workspace");
+  if (ws) h["X-Workspace"] = ws;
+  return h;
+}
+async function fetchFile(src) {
+  if (!sameOriginFile(src)) throw new Error("Expected a local Tracker file URL");
+  if (!fileCache.has(src)) {
+    fileCache.set(src, (async () => {
+      const r = await fetch(src, { headers: fileHeaders(src), mode: "same-origin", redirect: "error" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const blob = await r.blob();
+      const type = mediaType(blob.type);
+      return { blob, type, url: canOpenFile(type) ? URL.createObjectURL(blob) : null };
+    })());
+  }
+  return fileCache.get(src);
+}
+// Save a file to disk. Active types are re-typed so the browser can't render them.
+async function downloadFile(src, name) {
+  const f = await fetchFile(src);
+  // A name taken from link text may lack an extension; take it from the type.
+  if (!/\.[a-z0-9]{1,8}$/i.test(name) && f.type.includes("/"))
+    name += "." + f.type.split("/")[1].split("+")[0].replace("jpeg", "jpg").replace("plain", "txt");
+  const blob = f.blob.slice(0, f.blob.size, "application/octet-stream");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+// Open a file in a new tab. The tab is opened during the click (so it isn't
+// blocked as a popup) and pointed at the bytes once they arrive; active types
+// are downloaded instead.
+async function openFile(src, name) {
+  const tab = window.open("", "_blank");
+  try {
+    const f = await fetchFile(src);
+    if (!f.url) { if (tab) tab.close(); return downloadFile(src, name); }
+    if (tab) { tab.opener = null; tab.location = f.url; }
+  } catch (e) { if (tab) tab.close(); notify(`Couldn't open ${esc(name)}: ${esc(e.message)}`); }
+}
+
+function attachmentView(d, src = rawSrc(d)) {
+  const name = d.slug.split("/").pop();
+  const ct = d.content_type || "";
+  const empty = !d.size_bytes;
+  const canOpen = !empty && canOpenFile(ct);
+  const card = `<div class="filecard"><span class="icon">${fileIcon(ct)}</span>
+      <div><strong>${esc(name)}</strong><div class="muted">${esc(ct || "unknown type")} · ${empty ? "empty file" : human(d.size_bytes)}</div></div>
+      ${canOpen ? `<a href="#" data-open="${esc(src)}" data-name="${esc(name)}">open</a>` : ""}
+      <a href="#" data-download="${esc(src)}" data-name="${esc(name)}">download</a></div>`;
+  if (empty) return card;
+  if (isImage(ct)) return `<figure class="attachment"><img data-file="${esc(src)}" alt="${esc(d.title || name)}"></figure>${card}`;
+  if (mediaType(ct) === "application/pdf") return `<div class="attachment"><iframe data-file="${esc(src)}" title="${esc(name)}"></iframe></div>${card}`;
+  return card;
+}
+
+function sameOriginFile(src) {
+  if (!/^\/(docs|blobs)\//.test(src || "")) return false;
+  const url = new URL(src, location.origin);
+  return url.origin === location.origin && /^\/(docs|blobs)\//.test(url.pathname);
+}
+function withWorkspace(u) {
+  if (!u.startsWith("/docs/") || /[?&]workspace=/.test(u) || !wsParam()) return u;
+  return u + (u.includes("?") ? "&" : "?") + wsParam().slice(1);
+}
+function hydrateFiles(root) {
+  if (!root) return;
+  root.querySelectorAll("img[data-file], iframe[data-file]").forEach(async el => {
+    try {
+      const f = await fetchFile(el.dataset.file);
+      if (el.tagName === "IFRAME" && f.type === "application/pdf") el.src = f.url;
+      else if (el.tagName === "IMG" && rasterTypes.has(f.type)) el.src = f.url;
+      else if (el.tagName === "IMG" && isImage(f.type)) {
+        // An SVG viewed separately must never inherit the application's origin.
+        el.src = "data:" + f.type + ";base64," + await fileToBase64(f.blob);
+      } else throw new Error("Unexpected preview type");
+    }
+    catch (e) {
+      if (el.tagName === "IMG") el.alt = (el.alt || "image") + " (couldn't load: " + e.message + ")";
+      else el.replaceWith(Object.assign(document.createElement("div"), { className: "empty", textContent: "Couldn't load file: " + e.message }));
+    }
+  });
+  root.querySelectorAll("[data-open]").forEach(a => a.onclick = e => { e.preventDefault(); openFile(a.dataset.open, a.dataset.name); });
+  root.querySelectorAll("[data-download]").forEach(a => a.onclick = e => {
+    e.preventDefault();
+    downloadFile(a.dataset.download, a.dataset.name).catch(err => notify(`Download failed: ${esc(err.message)}`));
+  });
+  root.querySelectorAll(".md a[href]").forEach(a => {
+    const href = a.getAttribute("href");
+    if (!sameOriginFile(href) || !/\/raw(\?|$)/.test(href)) return;
+    const name = a.textContent.trim() || decodeURIComponent(href.split("?")[0].replace(/\/raw$/, "").split("/").pop());
+    a.onclick = e => { e.preventDefault(); openFile(withWorkspace(href), name); };
+  });
+}
+let noticeTimer = null;
+function notify(html, ms = 6000) {
+  const n = $("#notice");
+  n.innerHTML = html;
+  n.style.display = "block";
+  clearTimeout(noticeTimer);
+  if (ms) noticeTimer = setTimeout(() => { n.style.display = "none"; }, ms);
+}
+async function copyEmbeds(markdown, message = "") {
+  try {
+    await writeClipboard(markdown);
+    notify(message + "Markdown copied.");
+  } catch {
+    notify(message + 'Select and copy this Markdown.<pre></pre><button type="button">Dismiss</button>', 0);
+    $("#notice pre").textContent = markdown;
+    $("#notice button").onclick = () => { $("#notice").style.display = "none"; };
+  }
+}
+const fileToBase64 = f => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(",")[1] || "");
+  r.onerror = () => fail(r.error);
+  r.readAsDataURL(f);
+});
+// Upload files next to what's on screen: into the open doc's folio, the open
+// folio, or else a shared "attachments" folio. Returns the uploaded docs.
+async function uploadFiles(files) {
+  files = [...files].filter(f => f && f.size >= 0);
+  if (!files.length) return [];
+  if (!actorBox.value.trim()) { notify("Set an <strong>actor ID</strong> in the top bar to upload."); return []; }
+  const folio = (activeSlug && activeSlug.includes("/") ? activeSlug.split("/")[0] : null) || activeFolio || "attachments";
+  const post = (path, body) => fetch(path, { method: "POST", headers: { ...headers(), "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (folio === "attachments") await post("/folios", { slug: "attachments", title: "Attachments" }); // 409 if it exists: fine
+  const done = [], failed = [];
+  for (const f of files) {
+    if (f.size > 25 << 20) { failed.push(`${esc(f.name)} (over 25 MB)`); continue; }
+    const b64 = await fileToBase64(f);
+    const dot = f.name.lastIndexOf(".");
+    const stem = dot > 0 ? f.name.slice(0, dot) : f.name, ext = dot > 0 ? f.name.slice(dot) : "";
+    for (let n = 1; n <= 20; n++) { // a taken filename gets a -2, -3, … suffix
+      const filename = (n === 1 ? stem : `${stem}-${n}`) + ext;
+      const r = await post("/folios/" + encodeURIComponent(folio) + "/files",
+        { filename, title: filename, kind: "attachment", content_base64: b64, content_type: f.type || "" });
+      const out = await r.json().catch(() => ({}));
+      if (r.status === 409 && out.error?.code === "already_exists") {
+        if (n === 20) failed.push(`${esc(f.name)} (rename this file and try again)`);
+        continue;
+      }
+      if (r.ok) done.push(out.document); else failed.push(`${esc(f.name)} (${esc(out.error ? out.error.message : "HTTP " + r.status)})`);
+      break;
+    }
+  }
+  if (done.length) {
+    const message = `Uploaded ${done.length} file${done.length > 1 ? "s" : ""} to ${esc(folio)}. `
+      + (failed.length ? `Failed: ${failed.join(", ")}. ` : "");
+    await copyEmbeds(done.map(d => embedFor(d)).join("\n"), message);
+  } else if (failed.length) notify(`Upload failed: ${failed.join(", ")}`);
+  return done;
+}
+function pickFiles() {
+  const input = document.createElement("input");
+  input.type = "file"; input.multiple = true;
+  input.onchange = async () => { const up = await uploadFiles(input.files); if (up.length) refreshAfterUpload(up); };
+  input.click();
+}
+function refreshAfterUpload(uploaded) {
+  if (activeFolio && !activeSlug) openFolio(activeFolio);
+  else if (!activeSlug) openDoc(uploaded[0].id);
+  else loadList();
+}
+
+// setRoute is a no-op when the hash already says what we want. That's what lets
+// openDoc/openFolio be called both by a click (pushes history) and by applyRoute
+// while handling that very hash (pushes nothing) — no re-entrancy guard needed.
+function setRoute(hash) {
+  if (location.hash === hash) return;
+  history.pushState(null, "", hash || location.pathname + location.search);
+}
+
+// Drive the UI from the URL: on first load, and on back/forward.
+async function applyRoute() {
+  const dm = /^#\/dashboard(?:\/([a-z]+)(?:\/([^?]+))?(?:\?([^#]*))?)?$/.exec(location.hash);
+  if (dm) {
+    scope = "all"; $("#scope-all").checked = true;
+    active = activeSlug = activeFolio = null;
+    if ((dm[1] || "overview") === "tasks" && !dm[2]) {
+      const params = new URLSearchParams(dm[3] || "");
+      dashTaskStatus = params.get("status") || "";
+      dashTaskQuery = params.get("q") || "";
+    }
+    loadList();
+    renderDashboard(dm[1] || "overview", dm[2] ? safeDecode(dm[2]) : null);
+    return;
+  }
+  const m = /^#\/(doc|folio)\/([^?]+)(?:\?v=(\d+))?$/.exec(location.hash);
+  if (!m) {
+    scope = "all"; $("#scope-all").checked = true;
+    active = activeSlug = activeFolio = null;
+    loadList();
+    showHelp();
+    return;
+  }
+  const [, kind, rawSlug, v] = m;
+  const slug = decSlug(rawSlug);
+  if (kind === "folio") {
+    scope = "folios"; $("#scope-folios").checked = true;
+    openFolio(slug);
+    return;
+  }
+  // A doc whose slug has a "/" is a folio file — show it in its folio's context,
+  // so a shared link to one lands you where you'd have been had you clicked in.
+  if (slug.includes("/")) {
+    scope = "folios"; $("#scope-folios").checked = true;
+    activeFolio = slug.split("/")[0];
+  } else {
+    scope = "all"; $("#scope-all").checked = true;
+    activeFolio = null;
+  }
+  openDoc(slug, v ? +v : null);
+}
+// popstate covers back/forward and fresh loads; hashchange covers a link pasted
+// into the URL bar of an already-open tab. setRoute's no-op guard keeps the two
+// from looping when applyRoute itself sets the hash.
+window.addEventListener("popstate", applyRoute);
+window.addEventListener("hashchange", applyRoute);
+
+function highlight(text, search) {
+  const escapedText = esc(text);
+  if (!search) return escapedText;
+  const escapedSearch = esc(search).replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
+  const re = new RegExp(`(${escapedSearch})`, 'gi');
+  return escapedText.replace(re, '<mark class="highlight">$1</mark>');
+}
+
+function renderItem(el, search) {
+  const d = el._data;
+  if (!d) return;
+  if (d.type === "doc") {
+    const titleHtml = highlight(d.title, search);
+    const slugHtml = highlight(d.slug, search);
+    const tagsHtml = d.tags.map(t => `<span class="badge">#${highlight(t, search)}</span>`).join("");
+    const kindHtml = highlight(d.kind, search);
+    const actorHtml = d.updated_by ? `<span>by ${highlight(d.updated_by, search)}</span>` : "";
+    
+    let folioBadge = "";
+    if (d.slug.includes("/")) {
+      const folioSlug = d.slug.split("/")[0];
+      folioBadge = `<span class="badge" style="cursor:pointer; border-color:var(--accent); color:var(--accent);" onclick="event.stopPropagation(); showFolioFromDoc('${esc(folioSlug)}')">📁 ${esc(folioSlug)}</span>`;
+    }
+
+    el.innerHTML = `<div class="title">${titleHtml}</div>
+      <div class="meta">${folioBadge}<span class="badge">${kindHtml}</span><span>v${d.version}</span><span>${slugHtml}</span>${actorHtml}${tagsHtml}</div>`;
+  } else if (d.type === "folio") {
+    const titleHighlight = highlight(d.title, search);
+    const slugHtml = highlight(d.slug, search);
+    const descHtml = d.description ? `<div class="desc">${highlight(d.description, search)}</div>` : "";
+    const headerEl = el.querySelector(".folio-header");
+    if (headerEl) {
+      headerEl.innerHTML = `
+        <div class="title">📁 ${titleHighlight}</div>
+        <div class="meta"><span>${slugHtml}</span></div>
+        ${descHtml}
+      `;
+    }
+  }
+}
+
+function applyFilter() {
+  const search = $("#filter").value.trim().toLowerCase();
+  const list = $("#list");
+  const items = list.querySelectorAll(".item");
+  let anyVisible = false;
+  items.forEach(el => {
+    const d = el._data;
+    if (!d) return;
+    let match = false;
+    if (!search) {
+      match = true;
+    } else {
+      if (d.type === "doc") {
+        match = d.title.toLowerCase().includes(search) ||
+                d.slug.toLowerCase().includes(search) ||
+                d.kind.toLowerCase().includes(search) ||
+                d.tags.some(t => t.toLowerCase().includes(search));
+      } else if (d.type === "folio") {
+        match = d.title.toLowerCase().includes(search) ||
+                d.slug.toLowerCase().includes(search) ||
+                d.description.toLowerCase().includes(search);
+      }
+    }
+    if (match) {
+      el.style.display = "";
+      renderItem(el, search);
+      anyVisible = true;
+      
+      const sublist = el.querySelector(".folio-sublist");
+      if (sublist && sublist.style.display !== "none") {
+        const subItems = sublist.querySelectorAll(".sub-item");
+        subItems.forEach(sub => {
+          if (!search || sub.innerText.toLowerCase().includes(search) || sub.title.toLowerCase().includes(search)) {
+            sub.style.display = "";
+          } else {
+            sub.style.display = "none";
+          }
+        });
+      }
+    } else {
+      el.style.display = "none";
+    }
+  });
+  let noMatchEl = $("#no-filter-match");
+  if (!anyVisible && items.length > 0) {
+    if (!noMatchEl) {
+      noMatchEl = document.createElement("div");
+      noMatchEl.id = "no-filter-match";
+      noMatchEl.className = "empty";
+      noMatchEl.innerText = "No matching items.";
+      list.appendChild(noMatchEl);
+    }
+  } else {
+    if (noMatchEl) noMatchEl.remove();
+  }
+}
+
+function applySort() {
+  const list = $("#list");
+  const items = Array.from(list.querySelectorAll(".item"));
+  if (items.length === 0) return;
+  
+  const sortType = document.querySelector('input[name="sort-type"]:checked').value;
+  const isDesc = $("#sort-dir").innerText === "↓";
+  
+  items.sort((a, b) => {
+    const da = a._data;
+    const db = b._data;
+    if (!da || !db) return 0;
+    
+    if (sortType === "date") {
+      return isDesc ? db.updated_at - da.updated_at : da.updated_at - db.updated_at;
+    } else {
+      const nameA = da.title.toLowerCase();
+      const nameB = db.title.toLowerCase();
+      if (nameA < nameB) return isDesc ? 1 : -1;
+      if (nameA > nameB) return isDesc ? -1 : 1;
+      return 0;
+    }
+  });
+  
+  items.forEach(el => list.appendChild(el));
+}
+
+function showFolioFromDoc(folioSlug) {
+  $("#scope-folios").checked = true;
+  scope = "folios";
+  activeFolio = folioSlug;
+  active = null;
+  loadFolios();
+  openFolio(folioSlug);
+}
+
+async function toggleFolioExpand(slug) {
+  if (activeFolio === slug) {
+    activeFolio = null;
+    active = null;
+    loadFolios();
+    showHelp();
+  } else {
+    activeFolio = slug;
+    active = null;
+    loadFolios();
+    openFolio(slug);
+  }
+}
+
+async function populateFolioSublist(slug, sublistEl) {
+  sublistEl.innerHTML = `<div class="sub-item muted">loading files…</div>`;
+  try {
+    const files = await apiAll("/folios/" + encodeURIComponent(slug), "files");
+    if (!files.length) {
+      sublistEl.innerHTML = `<div class="sub-item muted">Empty folio</div>`;
+      return;
+    }
+    sublistEl.innerHTML = "";
+    for (const fl of files) {
+      const subEl = document.createElement("div");
+      subEl.className = "sub-item" + (fl.id === active || fl.slug === activeSlug ? " active" : "");
+      subEl.innerText = fileIcon(fl.content_type) + " " + (fl.title || fl.slug.split("/").pop());
+      subEl.title = fl.slug;
+      subEl.onclick = (e) => {
+        e.stopPropagation();
+        openDocInFolio(fl.id, slug);
+      };
+      sublistEl.appendChild(subEl);
+    }
+    applyFilter();
+  } catch (e) {
+    sublistEl.innerHTML = `<div class="sub-item muted">${esc(e.message)}</div>`;
+  }
+}
+
+async function openDocInFolio(docId, folioSlug) {
+  activeFolio = folioSlug;
+  // openDoc refreshes the list (loadFolios, in this scope) once it knows the doc,
+  // so don't load it twice.
+  openDoc(docId);
+}
+
+async function loadList() {
+  if (scope === "folios") return loadFolios();
+  const q = encodeURIComponent($("#q").value.trim());
+  const list = $("#list");
+  try {
+    const { documents } = await (await api("/docs?q=" + q)).json();
+    if (!documents.length) { list.innerHTML = '<div class="empty">No documents.</div>'; return; }
+    list.innerHTML = "";
+    for (const d of documents) {
+      const el = document.createElement("div");
+      // Match on either: a click knows the UUID, a deep link only knows the slug.
+      el.className = "item" + (d.id === active || d.slug === activeSlug ? " active" : "");
+      el._data = {
+        type: "doc",
+        title: d.title || d.slug,
+        slug: d.slug,
+        kind: d.kind,
+        version: d.version,
+        tags: d.tags || [],
+        updated_by: d.updated_by || d.created_by || "",
+        updated_at: new Date(d.updated_at).getTime()
+      };
+      renderItem(el, $("#filter").value.trim());
+      el.onclick = () => openDoc(d.id);
+      list.appendChild(el);
+    }
+    applyFilter();
+    applySort();
+  } catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}<br><small>set a bearer token?</small></div>`; }
+}
+
+async function loadFolios() {
+  const list = $("#list");
+  try {
+    const folios = await apiAll("/folios?view=full", "folios");
+    if (!folios.length) { list.innerHTML = '<div class="empty">No folios.</div>'; return; }
+    list.innerHTML = "";
+    for (const f of folios) {
+      const el = document.createElement("div");
+      const isExpanded = f.slug === activeFolio;
+      el.className = "item folio-item" + (isExpanded ? " active" : "");
+      el.id = "folio-" + f.slug;
+      el._data = {
+        type: "folio",
+        title: f.title || f.slug,
+        slug: f.slug,
+        description: f.metadata && f.metadata.description ? f.metadata.description : "",
+        updated_at: new Date(f.updated_at).getTime()
+      };
+      
+      el.innerHTML = `
+        <div class="folio-header" style="cursor: pointer;"></div>
+        <div class="folio-sublist" style="display: ${isExpanded ? "flex" : "none"};"></div>
+      `;
+      
+      renderItem(el, $("#filter").value.trim());
+      
+      el.querySelector(".folio-header").onclick = (e) => {
+        e.stopPropagation();
+        toggleFolioExpand(f.slug);
+      };
+      
+      list.appendChild(el);
+      
+      if (isExpanded) {
+        populateFolioSublist(f.slug, el.querySelector(".folio-sublist"));
+      }
+    }
+    applyFilter();
+    applySort();
+  } catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}<br><small>set a bearer token?</small></div>`; }
+}
+
+async function openFolio(slug) {
+  activeFolio = slug; active = null; activeSlug = null; activeDoc = null;
+  releaseFiles();
+  setRoute("#/folio/" + encSlug(slug));
+  loadFolios();
+  const view = $("#view");
+  try {
+    const { folio: f, files } = await (await api("/folios/" + encodeURIComponent(slug))).json();
+    const desc = f.metadata && f.metadata.description ? `<p class="muted" style="margin-bottom: 1.2rem;">${esc(f.metadata.description)}</p>` : "";
+    
+    let items = "";
+    if (files.length) {
+      items = files.map(fl => `
+        <div class="folio-file-card" data-id="${fl.id}">
+          <div class="card-header">
+            <strong>${fileIcon(fl.content_type)} ${esc(fl.title || fl.slug.split("/").pop())}</strong>
+            <span class="badge">${esc(fl.kind)}</span>
+            <span class="muted">v${fl.version} · ${human(fl.size_bytes)} · updated ${new Date(fl.updated_at).toLocaleDateString()}</span>
+          </div>
+          <div class="card-preview" id="preview-${fl.id}">
+            <span class="muted">Loading preview…</span>
+          </div>
+        </div>
+      `).join("");
+    } else {
+      items = `<div class="empty">No files in this folio.</div>`;
+    }
+    
+    view.innerHTML = `
+      <div id="docmeta">
+        <strong>📁 ${esc(f.title || f.slug)}</strong>
+        <span class="badge">folio</span>
+        <span>${files.length} files</span>
+        <div id="doc-actions"><button id="attachbtn" title="Add files to this folio (or drop / paste them here)">📎 Attach</button></div>
+      </div>
+      ${desc}
+      <div class="folio-files-list">${items}</div>
+    `;
+    
+    view.querySelectorAll(".folio-file-card").forEach(el => {
+      el.onclick = () => openDocInFolio(el.dataset.id, slug);
+    });
+    $("#attachbtn").onclick = pickFiles;
+    
+    files.forEach(async fl => {
+      const previewEl = $(`#preview-${fl.id}`);
+      if (!previewEl) return;
+      // Folio listings are summaries: no content_key, and content_type only on
+      // attachments. Size says whether there is anything to preview.
+      if (!isText(fl.content_type)) {
+        previewEl.innerHTML = !fl.size_bytes ? `<span class="muted">${fileIcon(fl.content_type)} ${esc(fl.content_type)} · empty file</span>`
+          : isImage(fl.content_type) ? `<img data-file="${esc(rawSrc(fl))}" alt="">`
+          : `<span class="muted">📎 ${esc(fl.content_type)} · ${human(fl.size_bytes)}</span>`;
+        hydrateFiles(previewEl);
+        return;
+      }
+      if (!fl.size_bytes) {
+        previewEl.innerHTML = `<span class="muted"><i>No content.</i></span>`;
+        return;
+      }
+      try {
+        const raw = await (await api("/docs/" + fl.id + "/raw")).text();
+        let snippet = raw.slice(0, 300);
+        if (raw.length > 300) snippet += "…";
+        previewEl.innerText = snippet;
+      } catch (e) {
+        previewEl.innerHTML = `<span class="muted"><i>Error loading preview.</i></span>`;
+      }
+    });
+    
+  } catch (e) { view.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+// Takes a UUID (from a click) or a slug (from a URL) — the API resolves either.
+// We fetch first so we always learn the canonical slug, which is what the URL and
+// the list highlighting are keyed on.
+// version: show that past version in place of the latest (a deep link to one
+// revision, e.g. a single agent turn in a fleet pane's history).
+async function openDoc(idOrSlug, version = null) {
+  const view = $("#view");
+  releaseFiles();
+  try {
+    const { document: d, lock: lk } = await (await api("/docs/" + encSlug(idOrSlug))).json();
+    const id = d.id;
+    active = d.id;
+    activeSlug = d.slug;
+    setRoute("#/doc/" + encSlug(d.slug) + (version ? "?v=" + version : ""));
+    loadList();
+    let body = "";
+    lastRaw = null;
+    const binary = d.content_key && !isText(d.content_type);
+    if (version) {
+      body = "";
+    } else if (binary) {
+      body = attachmentView(d);
+    } else if (d.content_key) {
+      const raw = await (await api("/docs/" + id + "/raw")).text();
+      lastRaw = raw;
+      body = renderDoc(raw);
+    } else {
+      body = `<div class="empty">No content written yet.</div>`;
+    }
+    const lock = lk ? `<span class="badge lock">🔒 ${esc(lk.owner)} until ${new Date(lk.expires_at).toLocaleTimeString()}</span>` : "";
+    const hist = d.version > 1 ? `<span class="badge" id="histbtn" title="version history">⟲ history</span>` : "";
+    const actor = (d.updated_by || d.created_by) ? `<span>by <strong>${esc(d.updated_by || d.created_by)}</strong></span>` : "";
+    const tagsHtml = (d.tags && d.tags.length) ? d.tags.map(t => `<span class="badge">#${esc(t)}</span>`).join(" ") : "";
+    // Folio files (slug "folio/file") get a link back to their folio in the
+    // header — the same navigation the sidebar badge uses.
+    const folioSlug = d.slug.includes("/") ? d.slug.split("/")[0] : null;
+    const folioHtml = folioSlug ? `<span class="badge" id="foliolink" title="Open folio" style="cursor:pointer; border-color:var(--accent); color:var(--accent);">📁 ${esc(folioSlug)}</span>` : "";
+    view.innerHTML = `<div id="docmeta">
+        <strong>${esc(d.title || d.slug)}</strong>
+        ${folioHtml}
+        <span class="badge">${esc(d.kind)}</span>
+        <span>v${d.version}</span>
+        <span>${human(d.size_bytes)}</span>
+        <span>updated ${new Date(d.updated_at).toLocaleString()}</span>
+        ${actor}
+        ${tagsHtml}
+        ${lock}${hist}<div id="doc-actions"></div>
+      </div><div id="histpanel"></div><div id="docbody">${body}</div>`;
+    const hb = $("#histbtn");
+    if (hb) hb.onclick = () => toggleHistory(id);
+    const fl = $("#foliolink");
+    if (fl) fl.onclick = () => showFolioFromDoc(folioSlug);
+    activeDoc = d;
+    if (version) {
+      await viewRevision(id, version, d.version);
+    } else {
+      showDocActions(d, rawSrc(d));
+      hydrateFiles($("#docbody"));
+    }
+  } catch (e) {
+    view.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    // A shared link can point at a doc that's gone (or that you can't read without
+    // a token). Still populate the list, or the page is a dead end.
+    loadList();
+  }
+}
+
+function showDocActions(d, src) {
+  const bar = $("#doc-actions");
+  let controls = "";
+  if (d.content_key && !isText(d.content_type)) {
+    controls = '<button id="embedbtn" title="Copy a Markdown reference to this file">Copy embed</button>';
+  } else if (d.content_key) {
+    controls = `<button id="rawbtn" role="switch" aria-label="Raw markdown" aria-checked="${rawView}" title="${rawView ? "Show rendered view" : "Show raw markdown"}">
+      <span class="rendered-label">Rendered</span>
+      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+      <span class="raw-label">Raw</span>
+    </button><button id="copybtn" title="${rawView ? "Copy raw markdown" : "Copy formatted text"}" aria-live="polite">Copy</button>`;
+  }
+  bar.innerHTML = controls + '<button id="attachbtn" title="Attach files">📎 Attach</button>';
+  $("#attachbtn").onclick = pickFiles;
+  if ($("#embedbtn")) $("#embedbtn").onclick = () => copyEmbeds(embedFor(d, src));
+  if ($("#rawbtn")) $("#rawbtn").onclick = () => toggleRawView(d.id);
+  if ($("#copybtn")) $("#copybtn").onclick = copyDoc;
+}
+
+// History stays deliberately light: a collapsible list of versions; clicking one
+// renders that past version in place (no diff view). "back to latest" re-opens.
+async function toggleHistory(id) {
+  const panel = $("#histpanel");
+  if (panel.innerHTML) { panel.innerHTML = ""; return; }
+  panel.innerHTML = `<div class="lrow muted">loading history…</div>`;
+  try {
+    const { revisions } = await (await api("/docs/" + id + "/revisions")).json();
+    const total = revisions.length;
+    const byVersion = new Map(revisions.map(rv => [rv.version, rv]));
+    panel.innerHTML = revisions.map((rv, i) =>
+      `<div class="lrow" data-v="${rv.version}">
+         <span class="badge${i === 0 ? " cur" : ""}">v${rv.version}${i === 0 ? " ·now" : ""}</span>
+         <span>${esc(rv.author || "—")}</span>
+         <span class="muted">${new Date(rv.created_at).toLocaleString()}</span>
+         <span class="muted">${human(rv.size_bytes)}</span>
+         ${rv.content_type && !isText(rv.content_type) ? `<span class="muted">${fileIcon(rv.content_type)} ${esc(rv.content_type)}</span>` : ""}
+       </div>`).join("");
+    panel.querySelectorAll(".lrow").forEach(el =>
+      el.onclick = () => viewRevision(id, +el.dataset.v, total, el, byVersion.get(+el.dataset.v)));
+  } catch (e) { panel.innerHTML = `<div class="lrow muted">${esc(e.message)}</div>`; }
+}
+
+// rev: that version's entry from /revisions ({content_type, size_bytes}); fetched
+// when absent (a deep link). A doc's type can change between versions, so each
+// version is shown as what it was, not as what the doc is now.
+async function viewRevision(id, version, total, el, rev = null) {
+  const panel = $("#histpanel");
+  panel.querySelectorAll(".lrow").forEach(x => x.classList.remove("active"));
+  if (el) el.classList.add("active");
+  const bodyEl = $("#docbody");
+  const doc = activeDoc;
+  const src = `/docs/${id}/revisions/${version}/raw${wsParam()}`;
+  const bar = $("#doc-actions");
+  bodyEl.dataset.version = version;
+  const current = () => bodyEl.isConnected && bodyEl.dataset.version === String(version);
+  setRoute("#/doc/" + encSlug(doc.slug) + "?v=" + version);
+  bar.replaceChildren();
+  bodyEl.textContent = "Loading revision…";
+  try {
+    if (!rev) {
+      const { revisions } = await (await api("/docs/" + id + "/revisions")).json();
+      rev = revisions.find(r => r.version === version);
+      if (!rev) throw new Error("Revision not found");
+    }
+    const meta = { ...doc, content_type: rev.content_type ?? doc.content_type, size_bytes: rev.size_bytes };
+    const raw = isText(meta.content_type) ? await (await api(src)).text() : null;
+    if (!current()) return;
+    lastRaw = raw;
+    bodyEl.innerHTML = `<div class="oldbanner">Viewing <strong>v${version}</strong> of ${total} — <a id="backlatest">back to latest</a></div>`
+      + (raw === null ? attachmentView(meta, src) : renderDoc(raw));
+    showDocActions(meta, src);
+    hydrateFiles(bodyEl);
+    $("#backlatest").onclick = () => openDoc(id);
+  } catch (e) {
+    if (current()) bodyEl.textContent = e.message;
+  }
+}
+
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+// The browser UI renders a human start/help page via DOM APIs (never innerHTML
+// and never interpolating bearer tokens), while /llms.txt, /usage.md, and curl /
+// serve web/usage.md for coding agents.
+function makeEl(tag, className, parts) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (parts !== undefined) appendParts(node, parts);
+  return node;
+}
+
+function appendParts(parent, parts) {
+  if (!Array.isArray(parts)) parts = [parts];
+  for (const part of parts) {
+    if (part === null || part === undefined) continue;
+    if (typeof part === "string") {
+      parent.appendChild(document.createTextNode(part));
+    } else if (part instanceof Node) {
+      parent.appendChild(part);
+    } else if (Array.isArray(part)) {
+      const [tag, text, attrs] = part;
+      const child = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) child.setAttribute(k, v);
+      }
+      if (text !== undefined && text !== null) child.textContent = text;
+      parent.appendChild(child);
+    }
+  }
+}
+
+async function showHelp() {
+  active = null; activeSlug = null; activeFolio = null;
+  setRoute("");
+  loadList();
+
+  const ws = (workspaceSelect && workspaceSelect.value ? workspaceSelect.value.trim() : "") || currentWorkspace || "default";
+  const root = makeEl("div", "home");
+
+  // Top meta bar
+  const head = makeEl("div", "home-head");
+  const verBadge = makeEl("span", "badge");
+  verBadge.hidden = true;
+  const wsBadge = makeEl("span", "badge", `ws: ${ws}`);
+  const originCode = makeEl("code", "", location.origin);
+  const links = makeEl("div", "home-links", [
+    ["a", "openapi.yaml", { href: "/openapi.yaml" }],
+    ["a", "llms.txt", { href: "/llms.txt" }],
+  ]);
+  head.append(verBadge, wsBadge, originCode, links);
+  root.appendChild(head);
+
+  // Title & lede
+  root.appendChild(makeEl("h1", "home-title", "tracker"));
+  root.appendChild(makeEl("p", "home-lede",
+    "Shared documents, conflict-safe writes, and a task queue for coding agents — backed by Postgres and content-addressed blobs."));
+
+  // Connect an agent (MCP)
+  const mcpSection = makeEl("section", "home-section");
+  mcpSection.appendChild(makeEl("h2", "", "Connect an agent (MCP)"));
+  const mcpCard = makeEl("div", "home-card");
+
+  const cmdLines = [
+    `claude mcp add --transport http --scope user tracker ${location.origin}/mcp \\`,
+    `  --header "X-Actor: claude-code"`,
+  ];
+  if (ws && ws !== "default") {
+    cmdLines[1] += " \\";
+    cmdLines.push(`  --header "X-Workspace: ${ws}"`);
+  }
+  const mcpCmd = cmdLines.join("\n");
+
+  const cmdBar = makeEl("div", "home-cmd-bar");
+  cmdBar.appendChild(makeEl("span", "", ["Streamable HTTP · ", ["code", "POST /mcp"]]));
+  const copyBtn = makeEl("button", "home-copy", "Copy");
+  copyBtn.type = "button";
+  copyBtn.title = "Copy MCP registration command";
+  copyBtn.setAttribute("aria-live", "polite");
+  let copyTimer = null;
+  let copying = false;
+  copyBtn.onclick = async () => {
+    if (copying) return;
+    clearTimeout(copyTimer);
+    copying = true;
+    try {
+      await writeClipboard(mcpCmd, null);
+      copyBtn.textContent = "Copied!";
+    } catch {
+      copyBtn.textContent = "Copy failed";
+      copyBtn.title = "Select the command and copy it manually.";
+    } finally {
+      copying = false;
+      copyTimer = setTimeout(() => {
+        if (copyBtn.isConnected) {
+          copyBtn.textContent = "Copy";
+          copyBtn.title = "Copy MCP registration command";
+        }
+      }, 2000);
+    }
+  };
+  cmdBar.appendChild(copyBtn);
+
+  const cmdPre = makeEl("pre", "home-cmd");
+  cmdPre.appendChild(makeEl("code", "", mcpCmd));
+
+  const cmdNote = makeEl("p", "home-note", [
+    "Auth enabled? Add ",
+    ["code", '--header "Authorization: Bearer <token>"'],
+    ". Cursor (",
+    ["code", "url"],
+    ") and Gemini CLI (",
+    ["code", "httpUrl"],
+    ") point at ",
+    ["code", `${location.origin}/mcp`],
+    " with the same headers.",
+  ]);
+  mcpCard.append(cmdBar, cmdPre, cmdNote);
+  mcpSection.appendChild(mcpCard);
+  root.appendChild(mcpSection);
+
+  // Using this UI
+  const uiSection = makeEl("section", "home-section");
+  uiSection.appendChild(makeEl("h2", "", "Using this UI"));
+  const grid = makeEl("div", "home-grid");
+
+  const uiCards = [
+    ["Browse & search", [
+      "Full-text search in the top bar (",
+      ["code", '"phrases"'], ", ", ["code", "OR"], ", ", ["code", "-negation"],
+      "; bare words AND). Toggle ", ["strong", "docs / folios"],
+      ", filter or sort the sidebar locally, or collapse it with ", ["code", "‹"], "."
+    ]],
+    ["Read, copy & history", [
+      "Flip ", ["strong", "Rendered / Raw"], " on text documents, click ",
+      ["strong", "Copy"], " for rich text or exact markdown, and use ",
+      ["strong", "⟲ history"], " to inspect or link past revisions."
+    ]],
+    ["Images & files", [
+      "Set your ", ["strong", "actor ID"], ", then click ", ["strong", "📎 Attach"], ", drop files, or paste a screenshot. Files go into the current folio, or into ",
+      ["strong", "Attachments"], " if no folio is open."
+    ]],
+    ["Workspaces", [
+      "Switch hard-isolated workspaces in the header dropdown. The workspace stays in the URL (",
+      ["code", "?workspace=…"], "), so copied links open in the right place."
+    ]],
+    ["Actor & token", [
+      "Set ", ["strong", "actor ID"], " if the server enforces ",
+      ["code", "REQUIRE_ACTOR=true"], ", or paste a ", ["strong", "bearer token"],
+      " when ", ["code", "API_TOKENS"], " is set."
+    ]],
+  ];
+  for (const [heading, bodyParts] of uiCards) {
+    const card = makeEl("div", "home-card");
+    card.appendChild(makeEl("h3", "", heading));
+    card.appendChild(makeEl("p", "", bodyParts));
+    grid.appendChild(card);
+  }
+  uiSection.appendChild(grid);
+  root.appendChild(uiSection);
+
+  // How tracker works
+  const conceptsSection = makeEl("section", "home-section");
+  conceptsSection.appendChild(makeEl("h2", "", "How tracker works"));
+  const concepts = makeEl("div", "home-concepts");
+  const conceptItems = [
+    ["Documents & folios", [
+      " — versioned text or file attachments with tags and attribution. Folios group related files under ",
+      ["code", "<folio>/<file>"], "."
+    ]],
+    ["Leases + versions", [
+      " — writes require a TTL'd lease and ", ["code", "If-Match"],
+      " version check; crashed agents expire automatically."
+    ]],
+    ["Task queue", [
+      " — atomic ", ["code", "SKIP LOCKED"],
+      " claims with TTL expiry for shared agent work."
+    ]],
+    ["Change feed", [
+      " — cursor-paged ", ["code", "/changes"], " and SSE ",
+      ["code", "/changes/stream"], " so agents react instead of polling."
+    ]],
+  ];
+  for (const [label, descParts] of conceptItems) {
+    concepts.appendChild(makeEl("div", "home-concept", [["strong", label], ...descParts]));
+  }
+  conceptsSection.appendChild(concepts);
+  root.appendChild(conceptsSection);
+
+  // Footer
+  const footer = makeEl("div", "home-footer");
+  footer.appendChild(makeEl("span", "", [
+    "Empty sidebar? Run ", ["code", "scripts/seed.sh"],
+    " to seed a ", ["code", "welcome"], " doc and ", ["code", "getting-started"], " folio."
+  ]));
+  footer.appendChild(makeEl("div", "home-footer-links", [
+    ["a", "Agent cheatsheet (/llms.txt)", { href: "/llms.txt" }],
+    ["a", "OpenAPI 3.1 (/openapi.yaml)", { href: "/openapi.yaml" }],
+    ["a", "Health (/healthz)", { href: "/healthz" }],
+  ]));
+  root.appendChild(footer);
+
+  $("#view").replaceChildren(root);
+
+  try {
+    const res = await fetch("/version");
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.version && verBadge.isConnected) {
+        verBadge.textContent = data.version;
+        verBadge.hidden = false;
+      }
+    }
+  } catch {}
+}
+
+$("#q").addEventListener("input", () => {
+  clearTimeout(window._t);
+  if ($("#q").value.trim() && scope === "folios") {
+    $("#scope-all").checked = true;
+    scope = "all";
+  }
+  window._t = setTimeout(loadList, 200);
+});
+$("#q").addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    clearTimeout(window._t);
+    if (scope === "folios") {
+      $("#scope-all").checked = true;
+      scope = "all";
+    }
+    loadList();
+  }
+});
+$("#filter").addEventListener("input", applyFilter);
+$("#filter").addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    $("#filter").value = "";
+    applyFilter();
+  }
+});
+document.querySelectorAll('input[name="scope"]').forEach(radio => {
+  radio.addEventListener("change", e => { scope = e.target.value; active = null; activeFolio = null; loadList(); });
+});
+document.querySelectorAll('input[name="sort-type"]').forEach(radio => {
+  radio.addEventListener("change", applySort);
+});
+$("#sort-dir").onclick = () => {
+  const btn = $("#sort-dir");
+  btn.innerText = btn.innerText === "↓" ? "↑" : "↓";
+  applySort();
+};
+$("#refresh").onclick = async () => { await loadWorkspaces(); loadList(); if (active) openDoc(active); else if (activeFolio) openFolio(activeFolio); else showHelp(); };
+$("#help").onclick = showHelp;
+$("#home").onclick = showHelp;
+
+const themeToggle = $("#theme-toggle");
+function applyTheme(theme) {
+  if (theme === "light") {
+    document.documentElement.classList.add("light-mode");
+    themeToggle.innerText = "🌙";
+    themeToggle.title = "Switch to Dark Mode";
+  } else {
+    document.documentElement.classList.remove("light-mode");
+    themeToggle.innerText = "☀️";
+    themeToggle.title = "Switch to Light Mode";
+  }
+}
+const savedTheme = localStorage.getItem("tracker_theme") || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+applyTheme(savedTheme);
+themeToggle.onclick = () => {
+  const isLight = document.documentElement.classList.contains("light-mode");
+  const nextTheme = isLight ? "dark" : "light";
+  localStorage.setItem("tracker_theme", nextTheme);
+  applyTheme(nextTheme);
+};
+
+// The edge control stays visible when the sidebar is collapsed.
+const sidebarToggle = $("#sidebar-toggle");
+function applySidebar(hidden) {
+  document.body.classList.toggle("no-sidebar", hidden);
+  sidebarToggle.textContent = hidden ? "›" : "‹";
+  sidebarToggle.title = hidden ? "Show sidebar" : "Hide sidebar";
+  sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+  sidebarToggle.setAttribute("aria-expanded", String(!hidden));
+}
+applySidebar(localStorage.getItem("tracker_sidebar") === "hidden");
+
+{
+  const view = $("#view");
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+  view.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); view.classList.add("dropping"); } });
+  view.addEventListener("dragleave", e => { if (e.target === view) view.classList.remove("dropping"); });
+  view.addEventListener("drop", async e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    view.classList.remove("dropping");
+    const up = await uploadFiles(e.dataTransfer.files);
+    if (up.length) refreshAfterUpload(up);
+  });
+  document.addEventListener("paste", async e => {
+    if (e.target.closest && e.target.closest("input, textarea, [contenteditable]")) return;
+    const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === "file").map(i => i.getAsFile()).filter(Boolean);
+    if (!files.length) return;
+    e.preventDefault();
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+    const named = files.map((f, i) => new File([f], f.name && f.name !== "image.png" ? f.name
+      : `pasted-${stamp}${files.length > 1 ? "-" + (i + 1) : ""}.${(f.type.split("/")[1] || "bin").replace("jpeg", "jpg")}`, { type: f.type }));
+    const up = await uploadFiles(named);
+    if (up.length) refreshAfterUpload(up);
+  });
+}
+sidebarToggle.onclick = () => {
+  const hidden = !document.body.classList.contains("no-sidebar");
+  localStorage.setItem("tracker_sidebar", hidden ? "hidden" : "shown");
+  applySidebar(hidden);
+};
+
+// Raw-markdown view: a global reading preference, persisted per browser, so it
+// survives navigation between docs. renderDoc is the single place the flag is
+// honoured — openDoc and viewRevision both go through it, so opening a past
+// revision does not silently drop back to rendered. esc(), not DOMPurify:
+// the default profile is lossy on source (it deletes HTML comments and an
+// unclosed `<b` swallows the rest of the doc), which is wrong for verbatim.
+let rawView = localStorage.getItem("tracker_raw_view") === "raw";
+let lastRaw = null; // the raw text currently on screen (latest or a revision)
+function renderDoc(raw) {
+  return rawView
+    ? `<pre class="rawview">${esc(raw)}</pre>`
+    : `<div class="md">${DOMPurify.sanitize(marked.parse(raw), { ALLOW_DATA_ATTR: false })}</div>`;
+}
+function toggleRawView(id) {
+  rawView = !rawView;
+  localStorage.setItem("tracker_raw_view", rawView ? "raw" : "md");
+  const rb = $("#rawbtn");
+  if (rb) {
+    rb.setAttribute("aria-checked", String(rawView));
+    rb.title = rawView ? "Show rendered view" : "Show raw markdown";
+  }
+  resetCopyButton();
+  if (lastRaw === null) return;
+  const bodyEl = $("#docbody");
+  if (!bodyEl) return;
+  const banner = bodyEl.querySelector(".oldbanner");
+  bodyEl.innerHTML = (banner ? banner.outerHTML : "") + renderDoc(lastRaw);
+  hydrateFiles(bodyEl);
+  const back = $("#backlatest");
+  if (back) back.onclick = () => openDoc(id);
+}
+
+function resetCopyButton() {
+  const button = $("#copybtn");
+  if (!button) return;
+  clearTimeout(button.copyResetTimer);
+  button.textContent = "Copy";
+  button.title = rawView ? "Copy raw markdown" : "Copy formatted text";
+}
+
+async function copyDoc() {
+  const button = $("#copybtn");
+  const content = $(rawView ? "#docbody .rawview" : "#docbody .md");
+  if (!button || !content || lastRaw === null || button.copying) return;
+  // Snapshot the visible version and mode before an asynchronous clipboard write.
+  const text = rawView ? lastRaw : content.innerText;
+  const html = rawView ? null : content.innerHTML;
+  clearTimeout(button.copyResetTimer);
+  button.copying = true;
+  try {
+    await writeClipboard(text, html);
+    button.textContent = "Copied!";
+  } catch {
+    button.textContent = "Copy failed";
+    button.title = "Select the document text and copy it manually.";
+  } finally {
+    button.copying = false;
+    button.copyResetTimer = setTimeout(() => {
+      if ($("#copybtn") === button) resetCopyButton();
+    }, 2000);
+  }
+}
+
+// --- Send to ChatGPT ---------------------------------------------------------
+// Copies a short prompt (workspace and task id only) and opens ChatGPT in a new
+// tab. It never mutates the task, sends its title or contents, or posts anywhere.
+const CHATGPT_DEFAULT_URL = "https://chatgpt.com/";
+function chatgptURL() {
+  let raw = "";
+  try { raw = (localStorage.getItem("tracker_chatgpt_url") || "").trim(); } catch { return CHATGPT_DEFAULT_URL; }
+  if (!raw) return CHATGPT_DEFAULT_URL;
+  try {
+    const u = new URL(raw);
+    // Strict: HTTPS on chatgpt.com only, no embedded credentials.
+    if (u.protocol !== "https:" || u.hostname !== "chatgpt.com" || u.username || u.password) return CHATGPT_DEFAULT_URL;
+    return u.href;
+  } catch { return CHATGPT_DEFAULT_URL; }
+}
+function configureChatGPTURL() {
+  let cur = "";
+  try { cur = localStorage.getItem("tracker_chatgpt_url") || ""; } catch {}
+  const raw = prompt("ChatGPT project or conversation URL (https://chatgpt.com/...). Leave empty for the default.", cur);
+  if (raw === null) return;
+  const val = raw.trim();
+  if (val) {
+    try {
+      const u = new URL(val);
+      if (u.protocol !== "https:" || u.hostname !== "chatgpt.com" || u.username || u.password) { notify("Only https://chatgpt.com/ URLs are accepted."); return; }
+    } catch { notify("Only https://chatgpt.com/ URLs are accepted."); return; }
+  }
+  try { localStorage.setItem("tracker_chatgpt_url", val); } catch {}
+  notify(val ? "ChatGPT URL saved." : "ChatGPT URL reset to the default.");
+}
+function promptValue(value) {
+  // One line, bounded: a task id or workspace must not be able to add lines or
+  // instructions of its own to the prompt.
+  return String(value || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 200);
+}
+function chatgptPrompt(task) {
+  // Deliberately minimal: workspace and task id, then fixed instructions. No
+  // title, summary, URL, token or other task content leaves the Tracker.
+  const ws = promptValue((workspaceSelect && workspaceSelect.value.trim()) || currentWorkspace || "default");
+  return [
+    "Continue this task in Tracker within existing authorization.",
+    "",
+    "Workspace: " + ws,
+    "Task: " + promptValue(task.id),
+    "",
+    "Use the Tracker MCP tools to read the task, its latest checkpoint, plan, repo and status; reconcile them; determine the next action; and continue the work. Keep the same workspace and scope; do not change credentials, tokens or permissions. If something required is unavailable, report the precise blocker.",
+  ].join("\n");
+}
+function handoffButton(task, full = false) {
+  if (!task || !task.id) return "";
+  const label = `Send task ${task.id} to ChatGPT`;
+  return full
+    ? `<button type="button" class="dash-chip handoff" data-handoff="${esc(task.id)}" aria-label="${esc(label)}" title="Copy a short prompt and open ChatGPT">Send to ChatGPT</button>`
+    : `<button type="button" class="handoff-row" data-handoff="${esc(task.id)}" aria-label="${esc(label)}" title="Send to ChatGPT">↗</button>`;
+}
+async function sendToChatGPT(task) {
+  if (!task || !task.id) return;
+  const prompt = chatgptPrompt(task);
+  // Open synchronously so the browser counts it as user-initiated.
+  const win = window.open(chatgptURL(), "_blank");
+  if (win) win.opener = null;
+  try {
+    await writeClipboard(prompt);
+    notify(win ? "Prompt copied. Paste it into ChatGPT."
+      : `Prompt copied, but the ChatGPT tab was blocked. <a href="${CHATGPT_DEFAULT_URL}" target="_blank" rel="noopener">Open ChatGPT</a>`);
+  } catch {
+    notify(`Couldn't copy automatically. Select the prompt below, copy it, and paste it into ChatGPT.<pre class="handoff-prompt"></pre><button type="button">Dismiss</button>`, 0);
+    const pre = $("#notice pre");
+    pre.textContent = prompt;
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    $("#notice button").onclick = () => { $("#notice").style.display = "none"; };
+  }
+}
+
+async function writeClipboard(text, html = null) {
+  // The async API needs a secure context; the copy-event path also works on HTTP.
+  try {
+    if (html !== null && navigator.clipboard?.write && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/plain": new Blob([text], { type: "text/plain" }),
+        "text/html": new Blob([html], { type: "text/html" }),
+      })]);
+      return;
+    }
+    if (html === null && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch { /* A denied async write may still allow a user-initiated copy event. */ }
+
+  const focused = document.activeElement;
+  const selection = window.getSelection();
+  const ranges = Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i).cloneRange());
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.readOnly = true;
+  field.style.cssText = "position:fixed;left:-9999px;top:0;";
+  let handled = false;
+  const onCopy = event => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    if (html !== null) event.clipboardData.setData("text/html", html);
+    event.preventDefault();
+    handled = true;
+  };
+  document.body.appendChild(field);
+  document.addEventListener("copy", onCopy);
+  try {
+    field.select();
+    if (!document.execCommand("copy") || !handled) throw new Error("Clipboard copy failed");
+  } finally {
+    document.removeEventListener("copy", onCopy);
+    field.remove();
+    focused?.focus({ preventScroll: true });
+    selection.removeAllRanges();
+    ranges.forEach(range => selection.addRange(range));
+  }
+}
+
+// --- dashboard ---------------------------------------------------------------
+// Read-only views over /dashboard/*. Checkpoints are ordinary documents, so a
+// document link here opens the normal doc viewer (with its revision history).
+const DASH_TABS = [["overview", "Overview"], ["projects", "Projects"], ["tasks", "Tasks"], ["agents", "Agents"], ["documents", "Documents"]];
+const DASH_STATUSES = ["blocked", "awaiting_approval", "awaiting_review", "interrupted", "stale", "unknown", "running", "queued", "failed", "superseded", "deferred", "cancelled", "done"];
+let dashTaskStatus = "", dashTaskQuery = "", dashDocQuery = "", dashDocProject = "";
+let dashSection = "overview", dashId = null;
+const DASH_SHOW_CLOSED_KEY = "tracker_dashboard_show_closed";
+// Closed projects are hidden by default and the choice is remembered like the
+// other dashboard reading preferences (tracker_sidebar, tracker_raw_view).
+function dashShowClosed() {
+  try { return localStorage.getItem(DASH_SHOW_CLOSED_KEY) === "shown"; } catch { return false; }
+}
+function setDashShowClosed(shown) {
+  try { localStorage.setItem(DASH_SHOW_CLOSED_KEY, shown ? "shown" : "hidden"); } catch {}
+}
+// Only the project lifecycle flag hides a project: every task status (blocked,
+// awaiting_*, cancelled, deferred, …) stays visible on the remaining projects.
+function visibleProjects(projects) {
+  const all = projects || [];
+  return dashShowClosed() ? all : all.filter(p => !p.closed);
+}
+
+function safeDecode(s) { try { return decodeURIComponent(s); } catch { return s; } }
+function dashTime(t) {
+  if (!t) return "–";
+  const d = new Date(t);
+  return isNaN(d) ? esc(t) : d.toLocaleString();
+}
+function dashAge(t) {
+  if (!t) return "–";
+  const ms = Date.now() - new Date(t).getTime();
+  if (isNaN(ms)) return "–";
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return m + "m ago";
+  const h = Math.round(m / 60);
+  if (h < 48) return h + "h ago";
+  return Math.round(h / 24) + "d ago";
+}
+function statusBadge(s) { const label = String(s || "unknown").replaceAll("_", " "); return `<span class="status status-${esc(s || "unknown")}">${esc(label)}</span>`; }
+function dashLink(section, id, label) { return `<a data-dash="${esc(section)}" data-id="${esc(id || "")}">${esc(label)}</a>`; }
+function docLink(id, label) { return id ? `<a data-doc="${esc(id)}">${esc(label || id)}</a>` : ""; }
+function dashCrumbs(parts) {
+  return `<div class="dash-crumbs">${parts.map(p => p[0] ? `<a data-dash="${esc(p[0])}">${esc(p[1])}</a>` : `<span>${esc(p[1])}</span>`).join(" / ")}</div>`;
+}
+function statCard(label, value, href) {
+  const inner = `<div class="num">${esc(String(value ?? 0))}</div><div class="lbl">${esc(label)}</div>`;
+  if (!href) return `<div class="dash-card">${inner}</div>`;
+  return `<a class="dash-card dash-card-link" href="${esc(href)}" aria-label="${esc(label + ": " + (value ?? 0))}">${inner}</a>`;
+}
+function taskRouteHash(status, q) {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (q) params.set("q", q);
+  const query = params.toString();
+  return "#/dashboard/tasks" + (query ? "?" + query : "");
+}
+function metaItem(k, v) {
+  if (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length)) return "";
+  return `<div><div class="k">${esc(k)}</div><div class="v">${esc(Array.isArray(v) ? v.join(", ") : String(v))}</div></div>`;
+}
+function statusCountsHtml(counts) {
+  return DASH_STATUSES.filter(s => (counts || {})[s]).map(s => `${statusBadge(s)} ${counts[s]}`).join(" ");
+}
+function eventList(events) {
+  if (!events || !events.length) return `<div class="dash-empty">No events.</div>`;
+  return `<ul class="dash-list">${events.map(e => `<li><span class="muted">${dashTime(e.ts)}</span> ${esc(e.summary || e.kind)}${e.actor ? ` <span class="muted">by ${esc(e.actor)}</span>` : ""}</li>`).join("")}</ul>`;
+}
+function activityList(items) {
+  if (!items || !items.length) return `<div class="dash-empty">No activity.</div>`;
+  return `<ul class="dash-list">${items.map(a => `<li><span class="muted">${dashTime(a.at)}</span> ${docLink(a.document_id || a.slug, a.title || a.slug)} <span class="muted">v${esc(a.version)}</span></li>`).join("")}</ul>`;
+}
+function taskTable(tasks) {
+  if (!tasks || !tasks.length) return `<div class="dash-empty">No tasks.</div>`;
+  return `<table class="dash-table"><thead><tr><th>Status</th><th>Task</th><th>Progress / step</th><th>Next / owner</th><th>Checkpoint</th><th>Session / PR</th></tr></thead><tbody>${tasks.map(t => {
+    const c = t.latest_checkpoint;
+    return `<tr class="clickable" data-dash="tasks" data-id="${esc(t.id)}">
+      <td>${statusBadge(t.status)}</td>
+      <td><strong>${esc(t.title)}</strong><br><span class="muted">${esc(t.project || "–")} · ${esc(t.id)}</span> ${handoffButton(t)}</td>
+      <td>${esc(t.summary || "no progress summary")}<br><span class="muted">${esc(t.current_step || "step not reported")}</span></td>
+      <td>${esc(t.next_action || "–")}<br><span class="muted">owner: ${esc(t.next_actor || "–")}</span></td>
+      <td>${c ? `${statusBadge(c.status)}<br><span class="muted">${dashAge(c.checkpoint_at)} · ${dashTime(c.checkpoint_at)}</span>` : `<span class="muted">no checkpoint</span>`}</td>
+      <td><code>${esc(t.session || "–")}</code><br><span class="muted">${esc(t.pr || "")}</span></td>
+    </tr>`;
+  }).join("")}</tbody></table>`;
+}
+function projectTable(projects, empty = "No projects.") {
+  if (!projects || !projects.length) return `<div class="dash-empty">${esc(empty)}</div>`;
+  return `<table class="dash-table"><thead><tr><th>Project</th><th>State</th><th>Tasks</th><th>Status</th><th>Action queue</th><th>Agents</th><th>Latest checkpoint</th></tr></thead><tbody>${projects.map(p => {
+    const counts = p.status_counts || {};
+    return `<tr class="clickable" data-dash="projects" data-id="${esc(p.name)}">
+      <td><strong>${esc(p.name)}</strong></td>
+      <td>${p.closed ? '<span class="status status-cancelled">closed</span>' : '<span class="muted">active</span>'}</td>
+      <td>${p.task_count}</td>
+      <td>${statusCountsHtml(counts)}</td>
+      <td><span class="muted">yours</span> ${counts.awaiting_approval || 0} · <span class="muted">review</span> ${counts.awaiting_review || 0}</td>
+      <td>${esc((p.agents || []).join(", ") || "–")}</td>
+      <td>${p.latest_checkpoint_at ? dashTime(p.latest_checkpoint_at) : "–"}</td>
+    </tr>`;
+  }).join("")}</tbody></table>`;
+}
+function projectFilterBar(projects) {
+  const all = projects || [];
+  const closed = all.filter(p => p.closed).length;
+  const open = all.length - closed;
+  return `<div class="dash-bar">
+    <label class="dash-toggle" for="dash-show-closed"><input type="checkbox" id="dash-show-closed" ${dashShowClosed() ? "checked" : ""}> Show closed projects</label>
+    <span class="muted">${open} open · ${closed} closed${closed && !dashShowClosed() ? " hidden" : ""}</span>
+  </div>`;
+}
+function projectList(projects) {
+  const all = projects || [];
+  const shown = visibleProjects(all);
+  const hidden = all.length - shown.length;
+  const empty = hidden ? `No open projects. ${hidden} closed project${hidden === 1 ? "" : "s"} hidden.` : "No projects.";
+  return projectFilterBar(all) + projectTable(shown, empty);
+}
+function agentTable(agents) {
+  if (!agents || !agents.length) return `<div class="dash-empty">No agents.</div>`;
+  return `<table class="dash-table"><thead><tr><th>Agent</th><th>Status</th><th>Claimed</th><th>Checkpoint docs</th><th>Last seen</th></tr></thead><tbody>${agents.map(a => `<tr class="clickable" data-dash="agents" data-id="${esc(a.name)}"><td><strong>${esc(a.name)}</strong><br><span class="muted">${esc((a.sessions || []).join(", "))}</span></td><td>${statusBadge(a.status)}<br><span class="muted">${esc(a.status_reason || "")}</span></td><td>${(a.claimed_task_ids || []).length}</td><td>${a.checkpoint_count}</td><td>${dashTime(a.last_seen)}</td></tr>`).join("")}</tbody></table>`;
+}
+function revisionTable(revs) {
+  if (!revs || !revs.length) return `<div class="dash-empty">No checkpoint revisions.</div>`;
+  return `<table class="dash-table"><thead><tr><th>Version</th><th>Document</th><th>Author</th><th>At</th><th>Size</th></tr></thead><tbody>${revs.map(v => `<tr><td>v${esc(v.version)}</td><td>${docLink(v.doc_id, v.doc_slug || v.doc_id)}</td><td>${esc(v.author || "–")}</td><td>${dashTime(v.at)}</td><td>${human(v.size_bytes)}</td></tr>`).join("")}</tbody></table>`;
+}
+function checkpointTable(cps) {
+  if (!cps || !cps.length) return `<div class="dash-empty">No checkpoints.</div>`;
+  return `<table class="dash-table"><thead><tr><th>Seq</th><th>Status</th><th>Task</th><th>Actor / session</th><th>Repo</th><th>At</th><th>Next</th></tr></thead><tbody>${cps.map(cp => `<tr><td>${cp.checkpoint_seq}</td><td>${statusBadge(cp.status)}</td><td>${cp.task_id ? dashLink("tasks", cp.task_id, cp.task_id) : "–"}<br>${cp.doc_id ? docLink(cp.doc_id, cp.doc_slug || "doc") : ""}</td><td>${esc(cp.actor || "–")}<br><span class="muted">${esc(cp.session || "")}</span></td><td>${esc([cp.repo, cp.branch, cp.commit].filter(Boolean).join(" · ") || "–")}</td><td>${dashTime(cp.checkpoint_at)}<br><span class="muted">${dashAge(cp.checkpoint_at)}</span></td><td>${esc(cp.next_action || "–")}</td></tr>`).join("")}</tbody></table>`;
+}
+function checkpointBlock(cp) {
+  if (!cp) return `<div class="dash-empty">No checkpoint for this task yet.</div>`;
+  return `<div class="dash-card">
+    <div>${statusBadge(cp.status)} <strong>seq ${cp.checkpoint_seq}</strong> <span class="muted">${dashAge(cp.checkpoint_at)} · ${dashTime(cp.checkpoint_at)} · v${cp.doc_version || "?"}${cp.legacy ? " · legacy" : ""}</span></div>
+    ${cp.summary ? `<p><strong>Progress:</strong> ${esc(cp.summary)}</p>` : `<p class="muted">No progress summary recorded.</p>`}
+    <div class="dash-meta">${metaItem("Actor", cp.actor)}${metaItem("Next actor", cp.next_actor)}${metaItem("Current step", cp.current_step)}${metaItem("Session", cp.session)}${metaItem("Project", cp.project)}${metaItem("Plan", cp.plan)}${metaItem("Repo", cp.repo)}${metaItem("Branch", cp.branch)}${metaItem("Commit", cp.commit)}${metaItem("PR", cp.pr)}${metaItem("Milestone", cp.milestone)}${metaItem("Depends on", cp.depends_on)}</div>
+    ${cp.blocker ? `<p><strong>Blocker:</strong> ${esc(cp.blocker.summary)}${cp.blocker.code ? ` <span class="muted">(${esc(cp.blocker.code)})</span>` : ""}</p>` : ""}
+    ${cp.next_action ? `<p><strong>Next:</strong> ${esc(cp.next_action)}</p>` : ""}
+    ${cp.evidence && cp.evidence.length ? `<ul class="dash-list">${cp.evidence.map(e => `<li>${esc(e.kind)}${e.ref ? ` <code>${esc(e.ref)}</code>` : ""} ${esc(e.summary || "")}</li>`).join("")}</ul>` : ""}
+    ${cp.tests && cp.tests.length ? `<p class="muted">Tests: ${cp.tests.map(e => esc(e.summary || e.ref || e.kind)).join("; ")}</p>` : ""}
+    ${cp.notes ? `<p class="muted">${esc(cp.notes)}</p>` : ""}
+    ${cp.parse_warnings && cp.parse_warnings.length ? `<p class="muted">Warnings: ${cp.parse_warnings.map(esc).join("; ")}</p>` : ""}
+  </div>`;
+}
+
+async function dashOverview(content) {
+  const o = await (await api("/dashboard/overview")).json();
+  content.innerHTML = `
+    <h1>Overview</h1>
+    <div class="muted">${esc(o.workspace || "")} · generated ${dashTime(o.generated_at)} · claim TTL ${Math.round((o.claim_ttl_seconds || 0) / 60)}m · checkpoint stale after ${Math.round((o.checkpoint_stale_after_seconds || 0) / 60)}m</div>
+    <div class="dash-section"><div class="dash-grid">
+      ${statCard("Tasks", o.task_total, "#/dashboard/tasks")}${statCard("Projects", o.project_count, "#/dashboard/projects")}${statCard("Agents", o.agent_count, "#/dashboard/agents")}${statCard("Checkpoints", o.checkpoint_count, "#/dashboard/documents")}
+      ${statCard("Blocked", o.blocker_count, "#/dashboard/tasks?status=blocked")}${statCard("Interrupted", o.interrupted_count, "#/dashboard/tasks?status=interrupted")}${statCard("Stale", o.stale_count, "#/dashboard/tasks?status=stale")}${statCard("Unknown", o.unknown_count, "#/dashboard/tasks?status=unknown")}
+    </div></div>
+    <div class="dash-section"><h3>Status breakdown</h3><div class="dash-grid">${DASH_STATUSES.map(s => statCard(s, (o.counts || {})[s] || 0, "#/dashboard/tasks?status=" + encodeURIComponent(s))).join("")}</div></div>
+    <div class="dash-section"><h3>Needs your action</h3>${taskTable(o.needs_user_action || [])}</div>
+    <div class="dash-section"><h3>Reviewer queue</h3>${taskTable(o.review_queue || [])}</div>
+    <div class="dash-section"><h3>Agent / attention queue</h3>${taskTable(o.agent_action_queue || [])}</div>
+    <div class="dash-section"><h3>Projects</h3>${projectList(o.projects || [])}</div>
+    <div class="dash-section"><h3>Agents</h3>${agentTable(o.agents || [])}</div>
+    <div class="dash-section"><h3>Recent changes</h3>${eventList(o.recent_changes || [])}</div>`;
+}
+
+async function dashProjects(content, id) {
+  if (!id) {
+    const p = await (await api("/dashboard/projects")).json();
+    content.innerHTML = `<h1>Projects</h1>${projectList(p.projects || [])}`;
+    return;
+  }
+  const d = await (await api("/dashboard/projects/" + encodeURIComponent(id))).json();
+  const p = d.project;
+  content.innerHTML = `
+    ${dashCrumbs([["projects", "Projects"], [null, p.name]])}
+    <h1>${esc(p.name)} ${p.closed ? '<span class="status status-cancelled">closed</span>' : ''}</h1>
+    <div>${statusCountsHtml(p.status_counts)} <span class="muted">· ${p.task_count} tasks · ${p.checkpoint_count} checkpoints · ${p.blocker_count} blockers · ${(p.status_counts || {}).awaiting_approval || 0} awaiting you · ${(p.status_counts || {}).awaiting_review || 0} in review${p.closed_on ? ` · closed ${esc(p.closed_on)}` : ""}${p.closeout ? ` · closeout ${esc(p.closeout)}` : ""}</span></div>
+    ${p.warnings && p.warnings.length ? `<p class="muted">Warnings: ${p.warnings.map(esc).join("; ")}</p>` : ""}
+    ${p.next_actions && p.next_actions.length ? `<p><strong>Next:</strong> ${p.next_actions.map(esc).join(" · ")}</p>` : ""}
+    <div class="dash-section"><h3>Milestones</h3>${(d.milestones || []).length ? `<table class="dash-table"><thead><tr><th>Milestone</th><th>Tasks</th><th>Status</th></tr></thead><tbody>${d.milestones.map(m => `<tr><td>${esc(m.name)}</td><td>${m.task_count}</td><td>${statusCountsHtml(m.status_counts)}</td></tr>`).join("")}</tbody></table>` : `<div class="dash-empty">No milestones.</div>`}</div>
+    <div class="dash-section"><h3>Tasks</h3>${taskTable(d.tasks || [])}</div>
+    <div class="dash-section"><h3>Dependencies</h3>${(d.dependencies || []).length ? `<table class="dash-table"><thead><tr><th>Task</th><th>Depends on</th><th>Dependency status</th><th>Resolved</th></tr></thead><tbody>${d.dependencies.map(e => `<tr><td>${dashLink("tasks", e.task_id, e.task_title || e.task_id)} ${statusBadge(e.task_status)}</td><td>${esc(e.depends_on)} ${esc(e.depends_on_title || "")}</td><td>${statusBadge(e.depends_on_status || "missing")}</td><td>${e.resolved ? "yes" : "no"}</td></tr>`).join("")}</tbody></table>` : `<div class="dash-empty">No dependencies.</div>`}</div>
+    <div class="dash-section"><h3>Agents</h3>${agentTable(d.agents || [])}</div>
+    <div class="dash-section"><h3>Checkpoints</h3>${checkpointTable(d.checkpoints || [])}</div>
+    <div class="dash-section"><h3>Documents</h3>${(d.documents || []).length ? `<ul class="dash-list">${d.documents.map(x => `<li>${docLink((x.document || {}).id, (x.document || {}).slug || (x.checkpoint || {}).doc_slug)} ${x.checkpoint ? statusBadge(x.checkpoint.status) : ""}</li>`).join("")}</ul>` : `<div class="dash-empty">No checkpoint documents.</div>`}</div>`;
+}
+
+async function dashTasks(content, id) {
+  if (!id) {
+    const qs = new URLSearchParams();
+    if (dashTaskStatus) qs.set("status", dashTaskStatus);
+    if (dashTaskQuery) qs.set("q", dashTaskQuery);
+    qs.set("limit", "200");
+    const d = await (await api("/dashboard/tasks?" + qs.toString())).json();
+    content.innerHTML = `
+      <h1>Tasks</h1>
+      <div class="dash-bar">
+        <button class="dash-chip ${dashTaskStatus ? "" : "active"}" data-task-status="">all</button>
+        ${DASH_STATUSES.map(s => `<button class="dash-chip ${dashTaskStatus === s ? "active" : ""}" data-task-status="${s}">${s} ${(d.status_counts || {})[s] || 0}</button>`).join("")}
+        <input id="dash-task-q" placeholder="filter tasks…" value="${esc(dashTaskQuery)}" style="margin-left:auto">
+      </div>
+      <div class="muted">${d.count} of ${d.total} tasks · claimed is not proof of running; status is derived from checkpoints and claims.</div>
+      ${(d.tasks || []).length ? taskTable(d.tasks) : `<div class="dash-empty">No tasks${dashTaskStatus ? ` with status "${esc(dashTaskStatus)}"` : ""}${dashTaskQuery ? ` matching "${esc(dashTaskQuery)}"` : ""}.</div>`}`;
+    return;
+  }
+  const d = await (await api("/dashboard/tasks/" + encodeURIComponent(id))).json();
+  const t = d.task;
+  content.innerHTML = `
+    ${dashCrumbs([["tasks", "Tasks"], [null, t.title]])}
+    <h1>${esc(t.title)}</h1>
+    <div class="handoff-bar">${handoffButton(t, true)}<button type="button" class="handoff-row" id="chatgpt-url" aria-label="Set ChatGPT URL" title="Set ChatGPT project or conversation URL">⚙</button></div>
+    <div>${statusBadge(t.status)} <span class="muted">native queue status: ${esc(t.native_status)} · source: ${esc(t.status_source)}</span></div>
+    <p>${esc(t.status_reason)}</p>
+    <div class="dash-meta">${metaItem("Task", t.id)}${metaItem("Project", t.project)}${metaItem("Plan", t.plan)}${metaItem("Repo", t.repo)}${metaItem("Branch", t.branch)}${metaItem("PR", t.pr)}${metaItem("Commit", t.commit)}${metaItem("Milestone", t.milestone)}${metaItem("Depends on", t.depends_on)}${metaItem("Actor", t.actor)}${metaItem("Next actor", t.next_actor)}${metaItem("Current step", t.current_step)}${metaItem("Summary", t.summary)}${metaItem("Session", t.session)}${metaItem("Claimed by", t.claimed_by)}${metaItem("Claim expires", t.claim_expires_at ? dashTime(t.claim_expires_at) : "")}${metaItem("Attempts", t.attempts)}${metaItem("Result status", t.result_status)}${metaItem("Created", dashTime(t.created_at))}${metaItem("Updated", dashTime(t.updated_at))}</div>
+    ${t.claim_expired ? `<p class="muted">Claim is expired; the next worker can re-claim it.</p>` : ""}
+    ${t.warnings && t.warnings.length ? `<p class="muted">Warnings: ${t.warnings.map(esc).join("; ")}</p>` : ""}
+    ${t.blocker ? `<div class="dash-card" style="border-color:var(--lock)"><strong>Blocker</strong><div>${esc(t.blocker.summary)}${t.blocker.code ? ` <span class="muted">(${esc(t.blocker.code)})</span>` : ""}</div></div>` : ""}
+    ${t.next_action ? `<p><strong>Next action:</strong> ${esc(t.next_action)}</p>` : ""}
+    <div class="dash-section"><h3>Latest checkpoint</h3>${checkpointBlock(t.latest_checkpoint)}</div>
+    <div class="dash-section"><h3>Evidence</h3>${(t.evidence || []).length ? `<ul class="dash-list">${t.evidence.map(e => `<li>${esc(e.kind)}${e.ref ? ` <code>${esc(e.ref)}</code>` : ""} ${esc(e.summary || "")}</li>`).join("")}</ul>` : `<div class="dash-empty">No evidence recorded.</div>`}</div>
+    <div class="dash-section"><h3>Checkpoint documents</h3>${checkpointTable(d.checkpoints || [])}</div>
+    <div class="dash-section"><h3>Checkpoint revisions</h3>${revisionTable(d.checkpoint_revisions || [])}</div>
+    <div class="dash-section"><h3>Change feed</h3>${eventList(d.events || [])}</div>
+    <div class="dash-section"><h3>Actor activity</h3>${activityList(d.actor_activity || [])}</div>`;
+}
+
+async function dashAgents(content, id) {
+  if (!id) {
+    const d = await (await api("/dashboard/agents")).json();
+    content.innerHTML = `<h1>Agents</h1><div class="muted">An agent is running only when its claimed work has a fresh running checkpoint.</div>${agentTable(d.agents || [])}`;
+    return;
+  }
+  const d = await (await api("/dashboard/agents/" + encodeURIComponent(id))).json();
+  const a = d.agent;
+  content.innerHTML = `
+    ${dashCrumbs([["agents", "Agents"], [null, a.name]])}
+    <h1>${esc(a.name)}</h1>
+    <div>${statusBadge(a.status)} <span class="muted">${esc(a.status_reason || "")}</span></div>
+    <div class="dash-meta">${metaItem("Sessions", a.sessions)}${metaItem("Claimed tasks", a.claimed_task_ids)}${metaItem("Checkpoint docs", a.checkpoint_count)}${metaItem("Actions", a.action_count)}${metaItem("First seen", dashTime(a.first_seen))}${metaItem("Last seen", dashTime(a.last_seen))}</div>
+    <div class="dash-section"><h3>Latest checkpoint</h3>${checkpointBlock(a.latest_checkpoint)}</div>
+    <div class="dash-section"><h3>Tasks</h3>${taskTable(d.tasks || [])}</div>
+    <div class="dash-section"><h3>Checkpoint documents</h3>${checkpointTable(d.checkpoints || [])}</div>
+    <div class="dash-section"><h3>Activity</h3>${activityList(d.actor_activity || [])}</div>`;
+}
+
+async function dashDocuments(content) {
+  const qs = new URLSearchParams({ limit: "200" });
+  if (dashDocQuery) qs.set("q", dashDocQuery);
+  if (dashDocProject) qs.set("project", dashDocProject);
+  const d = await (await api("/dashboard/documents?" + qs.toString())).json();
+  const rows = (d.documents || []).map(x => x.checkpoint).filter(Boolean);
+  content.innerHTML = `
+    <h1>Documents</h1>
+    <div class="dash-bar">
+      <input id="dash-doc-q" placeholder="search checkpoints…" value="${esc(dashDocQuery)}">
+      <input id="dash-doc-project" placeholder="project…" value="${esc(dashDocProject)}">
+      <span class="muted">${d.count} of ${d.total} checkpoint documents</span>
+    </div>
+    <div class="muted">Checkpoint documents are versioned: open one to see its revision history. Other document kinds are available from the sidebar or <code>/docs</code>.</div>
+    ${checkpointTable(rows)}`;
+}
+
+function wireDash() {
+  document.querySelectorAll("#dash-content [data-handoff]").forEach(el => {
+    el.onclick = e => {
+      // The row itself navigates on click; the action must not.
+      e.preventDefault();
+      e.stopPropagation();
+      sendToChatGPT({ id: el.dataset.handoff });
+    };
+  });
+  const chatgptCfg = $("#chatgpt-url");
+  if (chatgptCfg) chatgptCfg.onclick = configureChatGPTURL;
+  document.querySelectorAll("#dash-content [data-task-status]").forEach(el => {
+    el.onclick = () => {
+      dashTaskStatus = el.dataset.taskStatus || "";
+      dashTaskQuery = "";
+      setRoute(taskRouteHash(dashTaskStatus, dashTaskQuery));
+      renderDashboard("tasks", null);
+    };
+  });
+  const tq = $("#dash-task-q");
+  if (tq) tq.addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      dashTaskQuery = tq.value.trim();
+      setRoute(taskRouteHash(dashTaskStatus, dashTaskQuery));
+      renderDashboard("tasks", null);
+    }
+  });
+  const dq = $("#dash-doc-q");
+  if (dq) dq.addEventListener("keydown", e => {
+    if (e.key === "Enter") { dashDocQuery = dq.value.trim(); renderDashboard("documents", null); }
+  });
+  const dp = $("#dash-doc-project");
+  if (dp) dp.addEventListener("keydown", e => {
+    if (e.key === "Enter") { dashDocProject = dp.value.trim(); renderDashboard("documents", null); }
+  });
+  const sc = $("#dash-show-closed");
+  if (sc) sc.onchange = () => { setDashShowClosed(sc.checked); renderDashboard(dashSection, dashId); };
+}
+
+async function renderDashboard(section, id) {
+  if (!DASH_TABS.some(t => t[0] === section)) section = "overview";
+  dashSection = section;
+  dashId = id || null;
+  const view = $("#view");
+  view.innerHTML = `<div class="dash"><div class="dash-tabs">${DASH_TABS.map(([k, l]) => `<button class="dash-tab ${section === k ? "active" : ""}" data-dash="${k}">${l}</button>`).join("")}</div><div id="dash-content"><div class="dash-empty">Loading…</div></div></div>`;
+  const content = $("#dash-content");
+  try {
+    if (section === "overview") await dashOverview(content);
+    else if (section === "projects") await dashProjects(content, id);
+    else if (section === "tasks") await dashTasks(content, id);
+    else if (section === "agents") await dashAgents(content, id);
+    else if (section === "documents") await dashDocuments(content);
+  } catch (e) {
+    content.innerHTML = `<div class="dash-empty">${esc(e.message)}<br><small>set a bearer token / actor if the server requires them.</small></div>`;
+  }
+  wireDash();
+}
+
+$("#view").addEventListener("click", e => {
+  const docEl = e.target.closest("[data-doc]");
+  if (docEl) { e.preventDefault(); openDoc(docEl.dataset.doc); return; }
+  const dashEl = e.target.closest("[data-dash]");
+  if (dashEl) { e.preventDefault(); goDash(dashEl.dataset.dash, dashEl.dataset.id || null); }
+});
+function goDash(section, id) {
+  setRoute("#/dashboard/" + section + (id ? "/" + encodeURIComponent(id) : ""));
+  renderDashboard(section, id);
+}
+$("#dashboard-btn").onclick = () => goDash("overview", null);
+
+marked.setOptions({ gfm: true, breaks: false });
+// Same-origin images in markdown never load bare: their source moves to
+// data-file so hydrateFiles fetches them with the UI's headers. A bare <img>
+// would send no token or actor, and on gated servers fail before we could swap it.
+DOMPurify.addHook("afterSanitizeAttributes", n => {
+  const src = n.tagName === "IMG" ? n.getAttribute("src") : null;
+  if (src && sameOriginFile(src)) { n.setAttribute("data-file", withWorkspace(src)); n.removeAttribute("src"); }
+});
+// Start by loading workspaces, then let the URL route open the target item.
+(async () => {
+  await loadWorkspaces();
+  applyRoute();
+})();
+</script>
+</body>
+</html>

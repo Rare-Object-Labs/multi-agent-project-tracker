@@ -1,0 +1,794 @@
+openapi: 3.1.0
+info:
+  title: tracker API
+  version: 1.5.4
+  description: |
+    **tracker** is a self-hosted coordination store for a fleet of coding agents:
+    a Postgres index of documents + content-addressed blobs (local files or S3), with
+    a lease-based "who's writing" lock and per-entity attribution.
+
+    ## Conventions
+    - **Envelopes:** every response is a JSON object. A single resource is wrapped
+      under its type (`{"document": …}`, `{"folio": …}`, `{"task": …}`,
+      `{"lock": …}`); lists are `{"<type>s": […], "count", "total", "limit",
+      "offset"}`. Errors are `{"error": {"code", "message", …}}`.
+    - **Acting entity:** every mutating request must send an `X-Actor` header
+      naming the entity performing it (else `400 actor_required`). It is recorded
+      as the doc's author, the lease owner, the task claimer, and in the actors
+      registry. On a trusted network it is self-asserted, not authenticated.
+    - **Identifiers:** `{id}` accepts a document UUID or a single-segment slug.
+      Folio files (whose slug contains `/`) are addressed by UUID or via
+      `/folios/{slug}/files/{filename}`.
+
+    ## Writing a document (the coordination dance)
+    1. `POST /docs/{id}/lock` → obtain a `lease_token` (TTL, default 60s).
+    2. `PUT /docs/{id}` with headers `X-Actor`, `X-Lease-Token`, and
+       `If-Match: <current version>` (optimistic concurrency).
+    3. `DELETE /docs/{id}/lock` to release (or let the lease expire).
+
+    A write fails with `409 lease_held` if another actor holds the lease,
+    `423 no_lease` if you don't hold it, or `412 version_conflict` if the version
+    moved under you.
+
+    ## Folios
+    A **folio** is a collection of related documents (think: a gist). It is itself
+    a `kind=folio` document whose `metadata` holds its description; its files are
+    documents tagged `folio:<slug>` with slug `<folio>/<filename>`.
+
+servers:
+  - url: http://127.0.0.1:8770
+    description: local (the default; set BIND_ADDR/PORT to change it)
+
+security:
+  - bearerAuth: []
+  - {} # API_TOKENS may be unset; REQUIRE_ACTOR can still require X-Actor
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Actor:
+      name: X-Actor
+      in: header
+      required: true
+      schema: { type: string }
+      description: The entity performing this action.
+    WorkspaceQuery:
+      name: workspace
+      in: query
+      required: false
+      schema: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }
+      description: >
+        Read a different workspace for this call only, overriding X-Workspace.
+        Rejected with 403 when the bearer token is confined to a workspace.
+    Workspace:
+      name: X-Workspace
+      in: header
+      required: false
+      schema: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }
+      description: >
+        Which workspace to act in; defaults to DEFAULT_WORKSPACE. Ignored when
+        the bearer token is confined to a workspace (API_TOKENS=<token>:<name>),
+        since the header is caller-supplied and cannot be a boundary on its own.
+        The workspace actually used is echoed back in the X-Workspace response
+        header.
+  schemas:
+    DocumentWriteResponse:
+      type: object
+      required: [document]
+      properties:
+        document: { $ref: '#/components/schemas/Document' }
+        embed: { type: string, description: "Markdown reference included for non-text files" }
+    Document:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        title: { type: string }
+        kind: { type: string, description: "note | spec | folio | …" }
+        content_key: { type: string, description: "blob key (sha256/<hash>)" }
+        content_hash: { type: string }
+        content_type: { type: string }
+        size_bytes: { type: integer }
+        tags: { type: array, items: { type: string } }
+        metadata: { type: object, additionalProperties: true }
+        version: { type: integer, description: "bumped on each content write; pass as If-Match" }
+        created_by: { type: string }
+        updated_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        deleted_at: { type: string, format: date-time, description: "set when soft-deleted; omitted when live" }
+        deleted_by: { type: string }
+    Lock:
+      type: object
+      properties:
+        document_id: { type: string, format: uuid }
+        owner: { type: string }
+        lease_token: { type: string, format: uuid }
+        reason: { type: string }
+        acquired_at: { type: string, format: date-time }
+        renewed_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        status: { type: string, description: "open | claimed | done | failed" }
+        claimed_by: { type: string }
+        claimed_at: { type: string, format: date-time }
+        attempts: { type: integer, description: "times claimed (re-claims of expired claims included)" }
+        payload: { type: object, additionalProperties: true }
+        result: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Actor:
+      type: object
+      properties:
+        name: { type: string }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+        action_count: { type: integer }
+    Workspace:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+    Event:
+      type: object
+      description: One change-feed entry. Which optional fields are set depends on kind.
+      properties:
+        id: { type: integer, format: int64 }
+        ts: { type: string, format: date-time }
+        workspace: { type: string }
+        kind: { type: string, enum: [doc_created, doc_updated, doc_retagged, doc_soft_deleted, doc_restored, doc_hard_deleted, task_enqueued, task_claimed, task_completed] }
+        doc_id: { type: string, format: uuid }
+        slug: { type: string }
+        actor: { type: string }
+        version: { type: integer }
+        task_id: { type: string }
+        xact_id: { type: string, description: "Transaction id; events become visible only once older transactions settle, so ids are never skipped." }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, description: "machine code: not_found, lease_held, no_lease, version_conflict, deleted, confirm_required, confirm_mismatch, folio_not_empty, bad_request, actor_required, unauthorized, workspace_forbidden, internal" }
+            message: { type: string }
+          additionalProperties: true
+  responses:
+    BadRequest: { description: "Invalid request", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: "Not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+paths:
+  /healthz:
+    get:
+      summary: Health check (pings Postgres)
+      security: []
+      responses: { "200": { description: ok }, "503": { description: unhealthy } }
+  /mcp:
+    post:
+      summary: Native MCP endpoint (Streamable HTTP, JSON-RPC, tools-only)
+      description: "Register in an agent with: claude mcp add --transport http tracker <base>/mcp --header \"X-Actor: <name>\". Mutating tools require the X-Actor header; bearer auth applies as on the REST API."
+      responses: { "200": { description: JSON-RPC response } }
+  /version:
+    get:
+      summary: Running binary version
+      security: []
+      responses:
+        "200":
+          description: version
+          content: { application/json: { schema: { type: object, properties: { version: { type: string } } } } }
+
+  /docs:
+    get:
+      summary: List / full-text search documents
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: "full-text query (see mode)" }
+        - { name: mode, in: query, schema: { type: string, enum: [web, plain], default: web }, description: "web = websearch_to_tsquery (quoted phrases, OR, -negation); plain = strict AND" }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string }, description: "exact tag match, e.g. folio:tracker" }
+        - { name: deleted, in: query, schema: { type: string, enum: [exclude, only, include], default: exclude }, description: "soft-delete filter: exclude (default) hides tombstones; only returns deleted; include returns both" }
+        - { name: view, in: query, schema: { type: string, enum: [summary, table, full], default: summary }, description: "summary = trimmed objects; table = columnar {cols,rows}; full = whole Documents" }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: "a page of documents; shape depends on view"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documents: { type: array, items: { $ref: '#/components/schemas/Document' }, description: "view=summary|full (trimmed or whole objects)" }
+                  cols: { type: array, items: { type: string }, description: "view=table column names" }
+                  rows: { type: array, items: { type: array }, description: "view=table row values, positional to cols" }
+                  count: { type: integer }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+                  hint: { type: string, description: "present when a query matched nothing" }
+    post:
+      summary: Create a document
+      parameters: [ { $ref: '#/components/parameters/Actor' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug]
+              properties:
+                slug: { type: string }
+                title: { type: string }
+                kind: { type: string, default: note }
+                tags: { type: array, items: { type: string } }
+                metadata: { type: object, additionalProperties: true }
+                content: { type: string, description: "optional; seeds version 1 with text" }
+                content_base64: { type: string, format: byte, description: "optional; seeds version 1 with any file (image, PDF). Mutually exclusive with content" }
+                content_type: { type: string, default: text/markdown, description: "for content_base64, defaults from the slug's extension" }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/DocumentWriteResponse' } } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+
+  /tags:
+    get:
+      summary: List the tag vocabulary with usage counts
+      responses:
+        "200":
+          description: distinct tags and how many documents carry each
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tags: { type: array, items: { type: object, properties: { tag: { type: string }, count: { type: integer } } } }
+                  count: { type: integer }
+
+  /docs/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: string }, description: "UUID or slug (multi-segment folio slugs like myfolio/file.md resolve too)" } ]
+    get:
+      summary: Get a document (metadata + content URL + live lock)
+      responses:
+        "200":
+          description: document
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  document: { $ref: '#/components/schemas/Document' }
+                  content_url: { type: [string, "null"], description: "short-lived presigned GET URL" }
+                  lock: { oneOf: [ { type: "null" }, { type: object, properties: { owner: { type: string }, expires_at: { type: string, format: date-time } } } ] }
+        "404": { $ref: '#/components/responses/NotFound' }
+    put:
+      summary: Write content (requires a held lease + version match)
+      parameters:
+        - { $ref: '#/components/parameters/Actor' }
+        - { name: X-Lease-Token, in: header, required: true, schema: { type: string } }
+        - { name: If-Match, in: header, required: true, schema: { type: integer }, description: "the base version (optimistic CAS)" }
+      requestBody:
+        required: true
+        description: Raw document bytes. Set Content-Type to the file's media type.
+        content:
+          text/markdown: { schema: { type: string } }
+          "*/*": { schema: { type: string, format: binary } }
+      responses:
+        "200": { description: written, content: { application/json: { schema: { $ref: '#/components/schemas/DocumentWriteResponse' } } } }
+        "412": { description: "version_conflict", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        "423": { description: "no_lease (you don't hold the lease)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    patch:
+      summary: Relabel — change tags/metadata/title/kind without rewriting content
+      description: "Labels are not content: no lease, no content rewrite, no version bump. Requires only X-Actor for attribution."
+      parameters: [ { $ref: '#/components/parameters/Actor' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                add_tags: { type: array, items: { type: string }, description: "tags to add (set union)" }
+                remove_tags: { type: array, items: { type: string }, description: "tags to drop" }
+                tags: { type: array, items: { type: string }, description: "replace the whole tag set" }
+                metadata: { type: object, description: "shallow-merged into existing metadata" }
+                title: { type: string }
+                kind: { type: string }
+              additionalProperties: false
+      responses:
+        "200": { description: relabelled, content: { application/json: { schema: { type: object, properties: { document: { $ref: '#/components/schemas/Document' } } } } } }
+        "400": { description: "unknown field (e.g. content — use PUT), or more than one JSON value in the body" }
+        "404": { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Hard-delete a document (irreversible)
+      description: |
+        Permanently removes the document row (revisions/locks cascade; blobs left for GC).
+        **Requires confirm equal to the document's exact slug** — send `{"confirm":"<slug>"}`
+        in the body, or `X-Confirm-Slug` / `?confirm=`. Prefer soft-delete for recoverable removal.
+        Folios with files refuse unless `cascade=true`.
+      parameters:
+        - { $ref: '#/components/parameters/Actor' }
+        - { name: X-Confirm-Slug, in: header, required: false, schema: { type: string }, description: "must equal the document slug" }
+        - { name: confirm, in: query, required: false, schema: { type: string } }
+        - { name: cascade, in: query, required: false, schema: { type: boolean } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: { type: string, description: "must exactly equal the document slug" }
+                cascade: { type: boolean }
+      responses:
+        "200": { description: hard-deleted }
+        "400": { description: "confirm_required / confirm_mismatch" }
+        "409": { description: "folio_not_empty" }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /docs/{id}/soft-delete:
+    post:
+      summary: Soft-delete a document (recoverable)
+      description: |
+        Marks the document deleted: excluded from default search, still addressable by
+        id/slug, revision history retained, restorable via `/restore`. Folios with live
+        files refuse unless `cascade=true`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/Actor' }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cascade: { type: boolean, description: "if a folio, also soft-delete its files" }
+      responses:
+        "200": { description: soft-deleted, content: { application/json: { schema: { type: object, properties: { soft_deleted: { type: boolean }, document: { $ref: '#/components/schemas/Document' } } } } } }
+        "409": { description: "folio_not_empty" }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /docs/{id}/restore:
+    post:
+      summary: Restore a soft-deleted document
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/Actor' }
+      responses:
+        "200": { description: restored, content: { application/json: { schema: { type: object, properties: { restored: { type: boolean }, document: { $ref: '#/components/schemas/Document' } } } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /docs/{id}/raw:
+    get:
+      summary: Stream a document's raw content bytes
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: content bytes, content: { "*/*": {} } }, "404": { $ref: '#/components/responses/NotFound' } }
+
+  /docs/{id}/lock:
+    parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+    get:
+      summary: Lock status — is anyone writing this?
+      responses:
+        "200":
+          description: lock state
+          content: { application/json: { schema: { type: object, properties: { locked: { type: boolean }, lock: { oneOf: [ { type: "null" }, { $ref: '#/components/schemas/Lock' } ] } } } } }
+    post:
+      summary: Acquire or renew the write-lease
+      parameters: [ { $ref: '#/components/parameters/Actor' } ]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ttl_seconds: { type: integer, default: 60 }
+                reason: { type: string }
+                lease_token: { type: string, description: "present => renew an existing lease" }
+      responses:
+        "200": { description: granted, content: { application/json: { schema: { type: object, properties: { lock: { $ref: '#/components/schemas/Lock' } } } } } }
+        "409": { description: "lease_held by another actor", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    delete:
+      summary: Release the lease (must present the token)
+      parameters: [ { name: X-Lease-Token, in: header, required: true, schema: { type: string } } ]
+      responses:
+        "200": { description: released, content: { application/json: { schema: { type: object, properties: { released: { type: boolean } } } } } }
+        "423": { description: "no_lease", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /folios:
+    get:
+      summary: List folios (paged, most recently updated first)
+      parameters:
+        - { name: view, in: query, schema: { type: string, enum: [summary, table, full], default: summary }, description: "summary = trimmed objects; table = columnar {cols,rows}; full = whole Documents" }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: "a page of folios; shape depends on view", content: { application/json: { schema: { type: object, properties: { folios: { type: array, items: { $ref: '#/components/schemas/Document' } }, count: { type: integer }, total: { type: integer }, limit: { type: integer }, offset: { type: integer } } } } } }
+    post:
+      summary: Create a folio
+      parameters: [ { $ref: '#/components/parameters/Actor' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug]
+              properties:
+                slug: { type: string }
+                title: { type: string }
+                description: { type: string }
+                public: { type: boolean }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { type: object, properties: { folio: { $ref: '#/components/schemas/Document' } } } } } }
+
+  /folios/{slug}:
+    parameters: [ { name: slug, in: path, required: true, schema: { type: string } } ]
+    get:
+      summary: Get a folio and a page of its files (most recently updated first)
+      parameters:
+        - { name: view, in: query, schema: { type: string, enum: [summary, table, full], default: summary }, description: "summary = trimmed objects; table = columnar {cols,rows}; full = whole Documents" }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: "folio + a page of files; shape depends on view", content: { application/json: { schema: { type: object, properties: { folio: { $ref: '#/components/schemas/Document' }, files: { type: array, items: { $ref: '#/components/schemas/Document' } }, count: { type: integer }, total: { type: integer }, limit: { type: integer }, offset: { type: integer } } } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /folios/{slug}/files:
+    post:
+      summary: Add a file to a folio (server applies the tag + slug convention)
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/Actor' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename]
+              properties:
+                filename: { type: string }
+                title: { type: string }
+                kind: { type: string, default: note }
+                tags:
+                  type: array
+                  items: { type: string }
+                  description: >-
+                    Tags to set at creation, unioned with the server-applied
+                    folio:<slug> membership tag. Note that tags passed inside
+                    `metadata` are not searchable — only real tags are matched
+                    by the `tag` filter on GET /docs.
+                content: { type: string }
+                content_base64: { type: string, format: byte, description: "any file (image, PDF); mutually exclusive with content" }
+                content_type: { type: string, default: text/markdown, description: "for content_base64, defaults from the filename's extension" }
+                metadata: { type: object, additionalProperties: true }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/DocumentWriteResponse' } } } }
+
+  /folios/{slug}/files/{filename}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Get a folio file by name (no UUID needed)
+      responses:
+        "200": { description: document, content: { application/json: { schema: { type: object, properties: { document: { $ref: '#/components/schemas/Document' }, content_url: { type: [string, "null"] }, lock: { type: [object, "null"] } } } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /tasks:
+    get:
+      summary: List tasks
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, claimed, done, failed] } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: tasks
+          content: { application/json: { schema: { type: object, properties: { tasks: { type: array, items: { $ref: '#/components/schemas/Task' } }, count: { type: integer }, total: { type: integer }, limit: { type: integer }, offset: { type: integer } } } } }
+    post:
+      summary: Enqueue a task
+      parameters: [ { $ref: '#/components/parameters/Actor' } ]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { title: { type: string }, payload: { type: object, additionalProperties: true } } } } }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { type: object, properties: { task: { $ref: '#/components/schemas/Task' } } } } } }
+
+  /tasks/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+    get:
+      summary: Get a task
+      responses:
+        "200": { description: task, content: { application/json: { schema: { type: object, properties: { task: { $ref: '#/components/schemas/Task' } } } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /tasks/claim:
+    post:
+      summary: Atomically claim the next claimable task
+      description: "Claims expire after TASK_CLAIM_TTL (default 1h): a 'claimed' task older than that is presumed abandoned and is claimable again (attempts is bumped on every claim)."
+      parameters: [ { $ref: '#/components/parameters/Actor' } ]
+      responses:
+        "200":
+          description: "the claimed task, or {task:null} when nothing is claimable"
+          content: { application/json: { schema: { type: object, properties: { task: { oneOf: [ { type: "null" }, { $ref: '#/components/schemas/Task' } ] } } } } }
+
+  /tasks/{id}/claim:
+    post:
+      summary: Claim one specific task
+      description: "Same claimability rule as /tasks/claim (open, or claimed with an expired claim); 409 not_claimable otherwise."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/Actor' }
+      responses:
+        "200": { description: claimed, content: { application/json: { schema: { type: object, properties: { task: { $ref: '#/components/schemas/Task' } } } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { description: "not_claimable — live claim by another actor, or already done/failed", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /tasks/{id}/complete:
+    post:
+      summary: Mark a task done|failed (caller must be the claimant)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/Actor' }
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { status: { type: string, enum: [done, failed] }, result: { type: object, additionalProperties: true } } } } }
+      responses:
+        "200": { description: updated, content: { application/json: { schema: { type: object, properties: { task: { $ref: '#/components/schemas/Task' } } } } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "409": { description: "not_claimant — task is not claimed, or claimed by another actor", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /dashboard/overview:
+    get:
+      summary: Dashboard overview
+      description: Read-only projection over checkpoint documents, tasks, actors and the change feed. No dashboard schema or migration is involved.
+      parameters: [ { $ref: '#/components/parameters/Workspace' }, { $ref: '#/components/parameters/WorkspaceQuery' } ]
+      responses:
+        "200": { description: "derived counts, projects, agents, attention list and recent changes", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+
+  /dashboard/projects:
+    get:
+      summary: List dashboard projects
+      parameters: [ { $ref: '#/components/parameters/Workspace' }, { $ref: '#/components/parameters/WorkspaceQuery' } ]
+      responses:
+        "200": { description: projects, content: { application/json: { schema: { type: object, properties: { projects: { type: array, items: { type: object, additionalProperties: true } }, count: { type: integer } } } } } }
+
+  /dashboard/projects/{project}:
+    parameters: [ { name: project, in: path, required: true, schema: { type: string } } ]
+    get:
+      summary: Project drill-down
+      parameters: [ { $ref: '#/components/parameters/Workspace' }, { $ref: '#/components/parameters/WorkspaceQuery' } ]
+      responses:
+        "200": { description: "project, tasks, milestones, dependencies, agents and checkpoint documents", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /dashboard/tasks:
+    get:
+      summary: List tasks with derived evidence status
+      parameters:
+        - { $ref: '#/components/parameters/Workspace' }
+        - { $ref: '#/components/parameters/WorkspaceQuery' }
+        - { name: status, in: query, schema: { type: string }, description: "blocked|awaiting_approval|awaiting_review|interrupted|stale|unknown|running|queued|failed|deferred|cancelled|done (comma-separated or repeated)" }
+        - { name: project, in: query, schema: { type: string } }
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: tasks, content: { application/json: { schema: { type: object, properties: { tasks: { type: array, items: { type: object, additionalProperties: true } }, count: { type: integer }, total: { type: integer }, status_counts: { type: object, additionalProperties: { type: integer } } } } } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+
+  /dashboard/tasks/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+    get:
+      summary: Task drill-down with checkpoint history
+      parameters: [ { $ref: '#/components/parameters/Workspace' }, { $ref: '#/components/parameters/WorkspaceQuery' } ]
+      responses:
+        "200": { description: "task, checkpoints, change feed and actor activity", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /dashboard/agents:
+    get:
+      summary: List agents/actors with evidence status
+      parameters:
+        - { $ref: '#/components/parameters/Workspace' }
+        - { $ref: '#/components/parameters/WorkspaceQuery' }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200": { description: agents, content: { application/json: { schema: { type: object, properties: { agents: { type: array, items: { type: object, additionalProperties: true } }, count: { type: integer } } } } } }
+
+  /dashboard/agents/{name}:
+    parameters: [ { name: name, in: path, required: true, schema: { type: string } } ]
+    get:
+      summary: Agent drill-down
+      parameters: [ { $ref: '#/components/parameters/Workspace' }, { $ref: '#/components/parameters/WorkspaceQuery' } ]
+      responses:
+        "200": { description: "agent, tasks, checkpoints and activity", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /dashboard/documents:
+    get:
+      summary: Dashboard documents (checkpoints, or the normal index for another kind)
+      parameters:
+        - { $ref: '#/components/parameters/Workspace' }
+        - { $ref: '#/components/parameters/WorkspaceQuery' }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: project, in: query, schema: { type: string } }
+        - { name: task_id, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: documents, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+
+  /dashboard/checkpoints:
+    get:
+      summary: List checkpoint documents
+      parameters:
+        - { $ref: '#/components/parameters/Workspace' }
+        - { $ref: '#/components/parameters/WorkspaceQuery' }
+        - { name: task_id, in: query, schema: { type: string } }
+        - { name: project, in: query, schema: { type: string } }
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: checkpoints, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+
+  /changes:
+    get:
+      summary: Read the change feed
+      description: >
+        Sequential feed of document and task mutations in the caller's
+        workspace. Resume with `since=<cursor>`, passing the `next_cursor` of
+        the previous page (or the SSE `id:` field) — **the parameter is `since`,
+        not `cursor`/`after`. Unrecognized query parameters are rejected with a
+        400 error.** A cursor is bound to the scope
+        that produced it: reusing one under a different workspace or `kind`
+        filter is rejected rather than silently re-scoped. The cursor is a
+        resumption hint, not a capability — row visibility is enforced by
+        database row-level security.
+      parameters:
+        - { $ref: '#/components/parameters/Workspace' }
+        - { $ref: '#/components/parameters/WorkspaceQuery' }
+        - name: since
+          in: query
+          schema: { type: string }
+          description: "Opaque cursor to resume after: '<workspace>:<kindshash>:<xact_id>:<id>'."
+        - name: kind
+          in: query
+          description: Filter by event kind; repeat the parameter to pass several.
+          schema:
+            type: array
+            items: { type: string, enum: [doc_created, doc_updated, doc_retagged, doc_soft_deleted, doc_restored, doc_hard_deleted, task_enqueued, task_claimed, task_completed] }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 1000 } }
+      responses:
+        "200":
+          description: events
+          content: { application/json: { schema: { type: object, properties: { events: { type: array, items: { $ref: '#/components/schemas/Event' } }, count: { type: integer }, next_cursor: { type: string, description: "Pass as `since` to read the next page; preserved across empty results." } } } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "403": { description: "workspace_forbidden — the bearer token is confined to another workspace", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        "404": { description: "unknown workspace", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /changes/stream:
+    get:
+      summary: Stream the change feed (Server-Sent Events)
+      description: >
+        `text/event-stream` of the same events as `GET /changes`. Each message
+        carries the event JSON in `data:` and its cursor in `id:`. Resume with
+        `since=<cursor>` or the standard `Last-Event-ID` header; the same
+        caveats apply as for `GET /changes`, so a misspelled resume parameter
+        is rejected with a 400 error.
+      parameters:
+        - { $ref: '#/components/parameters/Workspace' }
+        - { $ref: '#/components/parameters/WorkspaceQuery' }
+        - { name: since, in: query, schema: { type: string }, description: "Cursor to resume after; the Last-Event-ID header does the same and is used when this is absent." }
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: { type: string }
+          description: Standard SSE resumption header, honoured when `since` is not given.
+        - name: kind
+          in: query
+          description: Filter by event kind; repeat the parameter to pass several.
+          schema:
+            type: array
+            items: { type: string, enum: [doc_created, doc_updated, doc_retagged, doc_soft_deleted, doc_restored, doc_hard_deleted, task_enqueued, task_claimed, task_completed] }
+      responses:
+        "200":
+          description: an event stream
+          content: { text/event-stream: { schema: { type: string } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "403": { description: "workspace_forbidden — the bearer token is confined to another workspace", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        "404": { description: "unknown workspace", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /admin/compaction:
+    get:
+      summary: Blob compaction state
+      description: >
+        Mode, pause and budget, blob counts (referenced, packed, eligible,
+        reclaimed, reclaim_due), bytes before and after packing, per-codec
+        totals, the trained dictionary and the last step that did work. Needs a
+        token that is not confined to a workspace; 409 when COMPACTION=off.
+      responses:
+        "200": { description: compaction state, content: { application/json: { schema: { type: object } } } }
+        "403": { description: "forbidden — the bearer token is confined to a workspace", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        "409": { description: "compaction_off", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /admin/compaction/{action}:
+    post:
+      summary: Control blob compaction
+      description: >
+        `run?blobs=N` (manual mode) allows N more blobs to be packed; `pause`
+        and `resume` stop and restart packing and reclaiming and survive
+        restarts; `stop` drops the remaining budget. Returns the new state.
+      parameters:
+        - { name: action, in: path, required: true, schema: { type: string, enum: [run, pause, resume, stop] } }
+        - { name: blobs, in: query, schema: { type: integer, minimum: 1 }, description: "run: how many more blobs may be packed" }
+      responses:
+        "200": { description: compaction state after the change, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "403": { description: "forbidden — the bearer token is confined to a workspace", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        "409": { description: "compaction_off, or not_manual for run in auto mode", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      description: >
+        Blob reads by source (loose, pack, fallback) and compaction state
+        (`tracker_compaction_*`). Counts and sizes only. Needs a bearer token when
+        API_TOKENS is set.
+      security: []
+      responses:
+        "200": { description: Prometheus text exposition, content: { text/plain: { schema: { type: string } } } }
+        "401": { description: missing or invalid bearer token }
+
+  /workspaces:
+    get:
+      summary: List workspaces (not itself workspace-scoped — this is how an agent discovers where it may work)
+      responses:
+        "200": { description: workspaces, content: { application/json: { schema: { type: object, properties: { workspaces: { type: array, items: { $ref: '#/components/schemas/Workspace' } }, count: { type: integer } } } } } }
+    post:
+      summary: Register a workspace
+      description: >
+        Creating a workspace does not switch the caller into it; select one per
+        request with the X-Workspace header, or bind a token to it with
+        API_TOKENS=<token>:<workspace>. Unknown names are rejected rather than
+        auto-created, so a typo cannot silently open an empty store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }, description: { type: string } } }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { type: object, properties: { workspace: { $ref: '#/components/schemas/Workspace' } } } } } }
+        "409": { description: already exists }
+
+  /actors:
+    get:
+      summary: List entities that have acted on the store
+      responses:
+        "200": { description: actors, content: { application/json: { schema: { type: object, properties: { actors: { type: array, items: { $ref: '#/components/schemas/Actor' } }, count: { type: integer } } } } } }
+
+  /actors/{name}/activity:
+    get:
+      summary: An entity's recent document writes
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+      responses:
+        "200": { description: activity, content: { application/json: { schema: { type: object, properties: { activity: { type: array, items: { type: object } }, count: { type: integer } } } } } }
+
+  /openapi.yaml:
+    get:
+      summary: This spec
+      security: []
+      responses: { "200": { description: the OpenAPI document, content: { "application/yaml": {} } } }

@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "project": "my-project",
+  "task_id": "00000000-0000-4000-8000-000000000000",
+  "plan": "plans/my-project/plan.md",
+  "repo": "owner/name",
+  "milestone": "M1",
+  "tracker_url": "http://127.0.0.1:8770",
+  "token_file": "~/.secrets/tracker-token",
+  "actor": "opencode-agent"
+}
