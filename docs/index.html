@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tracker — a coordination store for coding agents</title>
-<meta name="description" content="A small, self-hosted document store, workspace partitioner, and task queue that lets a fleet of coding agents share context without writing over each other. Postgres, Go, MCP.">
+<title>Multi-Agent Project Tracker - coordination for coding agents</title>
+<meta name="description" content="Multi-Agent Project Tracker: a self-hosted document store, workspace partitioner, task queue and project dashboard for fleets of coding agents. Postgres, Go, MCP. MIT; upstream tracker by Joshua Buss.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><text y=%2213%22 font-size=%2213%22>📁</text></svg>">
 
 <style>
@@ -100,7 +100,7 @@
 
 <header>
   <p class="eyebrow">Self-hosted · Go + Postgres · MCP</p>
-  <h1>tracker</h1>
+  <h1>Multi-Agent Project Tracker</h1>
   <p class="lede">
     A small document store and task queue that lets a fleet of coding agents share
     what they know — and see when one of them is already editing the thing you're
@@ -112,9 +112,9 @@
     line of config.
   </p>
   <div class="buttons">
-    <a class="btn primary" href="https://github.com/Rare-Object-Labs/project-tracker-public">GitHub (this fork)</a>
-    <a class="btn" href="https://github.com/Rare-Object-Labs/project-tracker-public#quickstart">Quickstart</a>
-    <a class="btn" href="https://github.com/Rare-Object-Labs/project-tracker-public/blob/main/openapi.yaml">API</a>
+    <a class="btn primary" href="https://github.com/Rare-Object-Labs/multi-agent-project-tracker">GitHub (this fork)</a>
+    <a class="btn" href="https://github.com/Rare-Object-Labs/multi-agent-project-tracker#quickstart">Quickstart</a>
+    <a class="btn" href="https://github.com/Rare-Object-Labs/multi-agent-project-tracker/blob/main/openapi.yaml">API</a>
   </div>
 </header>
 
@@ -225,7 +225,7 @@
 
 <p>Docker, and about a minute:</p>
 
-<pre><code>git clone https://github.com/Rare-Object-Labs/project-tracker-public.git &amp;&amp; cd project-tracker-public
+<pre><code>git clone https://github.com/Rare-Object-Labs/multi-agent-project-tracker.git &amp;&amp; cd multi-agent-project-tracker
 cp .env.example .env
 docker compose up -d --build --wait   <span class="comment"># Postgres + tracker built from source</span>
 scripts/seed.sh               <span class="comment"># a welcome doc, so it isn't empty</span>
@@ -259,7 +259,7 @@ scripts/smoke.sh              <span class="comment"># proves a write round-trips
   <p>
     Forked from tracker by <a href="https://chicagobuss.dev">Joshua Buss</a> ·
     <a href="https://chicagobuss.dev/projects/">more projects</a> ·
-    <a href="https://github.com/Rare-Object-Labs/project-tracker-public">fork source</a> · <a href="https://github.com/chicagobuss/tracker">upstream source</a> ·
+    <a href="https://github.com/Rare-Object-Labs/multi-agent-project-tracker">fork source</a> · <a href="https://github.com/chicagobuss/tracker">upstream source</a> ·
     MIT licensed
   </p>
 </footer>

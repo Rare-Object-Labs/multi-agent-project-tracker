@@ -35,7 +35,7 @@ has no built-in TLS, user accounts or encryption at rest.
 
 Use GitHub private vulnerability reporting: Security tab -> "Report a
 vulnerability" (or open a draft security advisory at
-https://github.com/Rare-Object-Labs/project-tracker-public/security/advisories/new).
+https://github.com/Rare-Object-Labs/multi-agent-project-tracker/security/advisories/new).
 Do not open a public issue for a security report.
 
 Include the affected commit, reproduction steps, impact and sanitized logs. No

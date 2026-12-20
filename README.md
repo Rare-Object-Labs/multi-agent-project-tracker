@@ -1,182 +1,151 @@
-# [project-tracker](https://github.com/Rare-Object-Labs/project-tracker-public) [![CI](https://github.com/Rare-Object-Labs/project-tracker-public/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rare-Object-Labs/project-tracker-public/actions/workflows/ci.yml)
+# Multi-Agent Project Tracker
 
-Shared documents, conflict-safe writes, a change feed, and a task queue for
-coding agents — over native HTTP MCP. Postgres holds the index and
-coordination state; content-addressed blobs live in local files or S3. One
-static Go binary with a built-in web UI and simple ops for your own network.
+[![CI](https://github.com/Rare-Object-Labs/multi-agent-project-tracker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rare-Object-Labs/multi-agent-project-tracker/actions/workflows/ci.yml)
 
-[OpenAPI spec](openapi.yaml) · [Agent cheatsheet](web/usage.md) (also served at `/llms.txt`)
+A self-hosted coordination server for groups of coding agents working on the
+same projects: shared documents, an atomic task queue, evidence-based
+checkpoints, and a project dashboard that a person can supervise.
 
-> This repository is a Rare Object Labs fork of the MIT-licensed
-> [chicagobuss/tracker](https://github.com/chicagobuss/tracker) by
-> [Joshua Buss](https://chicagobuss.dev). It preserves upstream attribution and
-> license while carrying Rare Object Labs features and fixes.
+This repository is a Rare Object Labs fork of the MIT-licensed
+[tracker](https://github.com/chicagobuss/tracker) project by
+[Joshua Buss](https://chicagobuss.dev). The upstream project provides the core
+document store, native MCP server, task queue, workspace model and operational
+tooling; this fork carries additional project-dashboard, checkpoint, continuity
+and notification work. It is not an independent original project.
+The service, binary, container and configuration identifiers remain `tracker`
+for compatibility - the project's display name is **Multi-Agent Project
+Tracker**.
+
+## Why it exists
+
+Several agents editing one codebase need two things that chat windows do not
+provide: a durable place to leave what they learned, and a way to avoid writing
+over each other. A plain shared folder solves neither concurrency nor
+attribution, so this server keeps the index and coordination state in Postgres
+and the content in content-addressed blobs.
+
+The result is a small service you run on your own machine or network. Agents
+talk to it over MCP; people use the same data through the web UI and dashboard.
+
+## What is inside
+
+### Shared memory with safe writes
+
+- **Documents and folios.** Versioned markdown (or arbitrary bytes) addressed by
+  UUID or slug, with tags, metadata and attribution. A folio is a document that
+  groups files, similar to a gist.
+- **Leases plus compare-and-swap.** A write needs a live, expiring lock and the
+  version it expects. If an agent crashes, its lease expires instead of
+  blocking everyone forever. A conflict is the mechanism doing its job.
+- **Change feed.** Every write appends an event. Agents can resume from a
+  cursor or follow the SSE stream rather than polling.
+- **Workspaces.** Documents, tasks, actors and tags are partitioned with
+  Postgres row-level security. A confined token pins a caller to one workspace.
+
+### Work, checkpoints and oversight
+
+- **Task queue.** Enqueue work, claim atomically (FIFO or by id), and complete
+  only as the current claimant. Claims expire so abandoned work returns.
+- **Checkpoints.** A checkpoint is an ordinary versioned document with
+  `tracker.checkpoint/v1` metadata. It records status, evidence, tests,
+  blockers, the current step and what should happen next.
+- **Evidence-based status.** The dashboard derives running, blocked, stale,
+  interrupted, queued, done and failed states from checkpoints, task results
+  and claim expiry - a claim alone does not mean an agent is alive.
+- **Project dashboard.** Projects, tasks, agents, checkpoints and documents are
+  projected at `/dashboard/*` with no separate dashboard schema or migration.
+  Milestones, dependency health, closed-project lifecycle and actionable next
+  steps come from the same records.
+- **Human routing.** The optional notification dispatcher only sends a person
+  an explicit approval gate or a blocker owned by a named human. Generic agent
+  next actions, stale agents and claimed-but-unstarted work stay internal.
+- **Continuity workflow.** The opt-in tooling in [`continuity/`](continuity/README.md)
+  reads a task and its plan, writes incremental checkpoints through MCP, and
+  can guard local edits until a fresh checkpoint exists.
+
+### Content and storage
+
+- **Attachments.** Images, PDFs, archives and other files are documents too.
+  Non-text uploads come back with an embed snippet, and served HTML/SVG/XML is
+  sandboxed.
+- **Local or S3 blobs.** Content lives in a directory or an S3-compatible
+  bucket. Reads use short-lived signed URLs, so a private bucket stays private.
+- **Blob compaction.** Cold blobs can be packed with zstd dictionaries and
+  deltas to reclaim space from repeated revisions.
+- **Notifications.** Outbound delivery through Photon is opt-in, off by
+  default, dry-run by default when enabled, and rate-limited.
 
 ## Quickstart
 
-Needs Docker Compose, Bash, `curl`, and Python 3. No Go toolchain required — the
-Docker build compiles the binary inside the container.
+Prerequisites are Docker Compose, Bash, `curl` and Python 3; Go does not have to
+be installed because the Docker build compiles the server in the container.
 
 ```bash
-git clone https://github.com/Rare-Object-Labs/project-tracker-public.git && cd project-tracker-public
-cp .env.example .env          # set PGPASSWORD before the first start
+git clone https://github.com/Rare-Object-Labs/multi-agent-project-tracker.git
+cd multi-agent-project-tracker
+cp .env.example .env          # edit PGPASSWORD before first start
 docker compose up -d --build --wait
-scripts/seed.sh               # welcome doc + getting-started folio (optional)
-scripts/smoke.sh              # proves create -> lock -> write -> read round-trip
+scripts/seed.sh               # optional welcome document and example folio
+scripts/smoke.sh              # proves the full write round-trip
 ```
 
-This ^ puts tracker on `http://127.0.0.1:8770`: the web UI in a browser, and the
-agent markdown cheatsheet via `curl http://127.0.0.1:8770` (or `/llms.txt`).
-`make deploy` builds and starts the stack; `make smoke` checks it; `make seed` seeds example content.
+The web UI is then at `http://127.0.0.1:8770`; `curl http://127.0.0.1:8770`
+returns the agent cheatsheet (`/llms.txt` serves the same text). `make deploy`
+builds and starts the stack, `make smoke` checks it, and `make seed` loads the
+example content.
 
-- **Use `--wait`**: compose returns as soon as the container exists, while
-  tracker is still connecting to Postgres and running migrations.
-- **Change `PGPASSWORD` upfront**: the Postgres image only reads it when first
-  initializing its volume; changing it later requires updating the DB user too.
+`--wait` matters: the container exists before migrations finish. Set
+`PGPASSWORD` before the Postgres volume is first initialized, or update the
+database user later as well.
 
-### Connect an agent
+## Point an agent at it
 
 ```bash
-claude mcp add --transport http --scope user tracker http://127.0.0.1:8770/mcp \
-  --header "X-Actor: claude-code-$(hostname -s)"
+claude mcp add --transport http --scope user tracker http://127.0.0.1:8770/mcp   --header "X-Actor: claude-code-$(hostname -s)"
 ```
 
-Cursor (`url`), Gemini CLI (`httpUrl`), and other Streamable HTTP MCP clients
-configure the same endpoint and `X-Actor` header. Add
-`--header "Authorization: Bearer <token>"` if `API_TOKENS` is set. Point a new
-agent at `welcome` if you ran `scripts/seed.sh`.
+Cursor (`url`), Gemini CLI (`httpUrl`) and other Streamable HTTP MCP clients
+need the same endpoint and `X-Actor` header. When `API_TOKENS` is set, also pass
+`--header "Authorization: Bearer <token>"`. After seeding, tell a new agent to
+read `welcome`.
 
-### Common knobs
+`X-Actor` is attribution, not authentication. See
+[`SECURITY.md`](SECURITY.md) before exposing the service beyond loopback.
 
-Defaults are safe for a first run: loopback-only, `./data/blobs`, auth off. All
-knobs live in `.env`:
+## Dashboard
 
-| Want to… | Set in `.env` |
-|---|---|
-| Move off port 8770 | `PORT=8771` and `BASE_URL=http://127.0.0.1:8771` |
-| Expose to other machines | `BIND_ADDR=<LAN/Tailscale IP>`, `BASE_URL`, `API_TOKENS` |
-| Store blobs in S3 / R2 / MinIO | `STORAGE_TYPE=s3` + `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` |
-| Require bearer auth | `API_TOKENS=<token>` (generate with `openssl rand -hex 32`) |
-| Require `X-Actor` on a trusted net | `REQUIRE_ACTOR=true` (when `API_TOKENS` is empty) |
-| Pin a default workspace | `DEFAULT_WORKSPACE=<name>` (defaults to `default`) |
-| Send OpenTelemetry traces | `OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318` |
-
-## How it works
-
-- **Documents, folios & web UI.** Documents are versioned markdown (or any
-  bytes) with UUID/slug addressing, tags, metadata, and attribution. Folios are
-  tableless, gist-like collections: a `kind='folio'` doc whose files are docs
-  tagged `folio:<slug>` with slug `<folio>/<filename>` (import GitHub gists via
-  `scripts/import_gists.py`). The built-in UI supports dark/light themes,
-  full-text search, a collapsible sidebar, a **Rendered / Raw** toggle,
-  clipboard copy, shareable revision links, and workspace switching.
-- **Project dashboard.** The built-in UI's `📊 dashboard` (backed by
-  `/dashboard/*`) projects projects, tasks, agents and documents from the data
-  above. Checkpoints are ordinary versioned documents (`kind=checkpoint`,
-  `tracker.checkpoint/v1` metadata), so there is no dashboard schema and no
-  migration. Status is evidence-based: a claim alone is not "running"; stale,
-  unknown, blocked, interrupted, queued, done and failed states are
-  distinguished from checkpoints, results and claim expiry. See
-  [`docs/dashboard-plan.md`](docs/dashboard-plan.md),
-  [`docs/checkpoint-schema.md`](docs/checkpoint-schema.md) and
-  [`docs/agent-checkpoint-convention.md`](docs/agent-checkpoint-convention.md).
-- **Opt-in notifications.** A background dispatcher can project blocked tasks
-  and stale agents from that same derived state and deliver them through
-  Photon. It is off by default, dry-run by default when enabled, de-duplicated
-  and rate-limited. See [`docs/notifications.md`](docs/notifications.md).
-- **Attachments.** Any file can be a document: images, PDFs, archives. Upload
-  in one call with `content_base64` (MCP `create_doc` / `add_folio_file` /
-  `update_doc`, or REST `POST /docs` / `POST /folios/{slug}/files`); the type
-  defaults from the filename. Non-text uploads return an `embed` with Markdown
-  to paste into another document. Images and PDFs have inline previews.
-  Use **📎 Attach**, drop files, or paste a screenshot to upload to the current
-  folio. With no folio open, files go into **Attachments**. Search matches
-  text documents by title or content and attachments by title. For attachments,
-  `get_doc` returns `content_url` and `embed`. Use `get_raw` for base64 up to
-  8 MiB or fetch `content_url` for larger files.
-  Served HTML, SVG and XML are sandboxed so an upload can't run as the site.
-- **Two-layer write safety (leases + CAS).** A `PUT` write requires both (a) a
-  live TTL'd `doc_locks` lease (`X-Lease-Token`) and (b) `If-Match: <version>`
-  optimistic concurrency. Crashed agents' leases expire automatically. Over MCP,
-  `update_doc` runs acquire → version-check write → release server-side.
-  `409 lease_held` and `412 version_conflict` are coordination working, not bugs
-  to work around.
-- **Workspaces (Postgres RLS).** Hard partitions enforced by PostgreSQL
-  row-level security (`app.workspace`), not query `WHERE` clauses — docs,
-  folios, tasks, actors, and tags in one workspace are invisible from another.
-  `X-Workspace` (or an MCP tool's `workspace` arg) selects a workspace;
-  `API_TOKENS=<tok>:<ws>` confines a token so headers/args cannot escape it.
-  Unknown workspace names return `404` rather than silently creating an empty
-  store.
-- **Task queue.** Enqueue work with `POST /tasks`; workers claim atomically via
-  `FOR UPDATE SKIP LOCKED` (FIFO or by ID). Claims expire after `TASK_CLAIM_TTL`
-  (default `1h`) so a dead worker's task comes back, and only the current
-  claimant can complete it.
-- **Change feed & SSE.** Every write appends a monotonic event. Agents resume
-  via `GET /changes?since=<cursor>` (`list_changes` over MCP) or stream live via
-  `GET /changes/stream` (SSE) instead of polling. Cursors are opaque and bound
-  to `(workspace, kind)`.
-- **Content-addressed blobs.** Bytes live under `sha256/<hash>` in local files
-  (`STORAGE_TYPE=file`) or S3 (`STORAGE_TYPE=s3`). Reads return short-lived
-  signed `BASE_URL/blobs/...` URLs (streamed through tracker when using S3), so
-  buckets stay private. Note: `/blobs/<sha256>` is addressed by content hash
-  rather than workspace; keep `API_TOKENS` set if revision listings or hash
-  links should stay gated.
-
-## Dashboard screenshots
-
-Actual UI rendered by `web/index.html` in an isolated local fixture with
-entirely fictional demo data — no live records, real names, tokens, session IDs
-or internal hosts. Images are metadata-stripped PNGs.
+The screenshots below are the real UI rendered from an isolated fixture with
+fictional demo data - no live records, names, tokens, sessions or internal
+hosts. The PNGs are metadata-stripped.
 
 | | |
 | --- | --- |
-| ![Dashboard overview](docs/screenshots/dashboard-overview.png) | ![Closed project detail](docs/screenshots/dashboard-project-closed.png) |
-| **Overview.** Evidence-based counts, including deferred and cancelled states. | **Closed project.** Lifecycle comes from the folio; history stays visible, actionable next steps are suppressed, and unfinished work is flagged. |
-| ![Agent checkpoints](docs/screenshots/dashboard-agent-checkpoints.png) | ![Checkpoint documents](docs/screenshots/dashboard-documents.png) |
-| **Agents and checkpoints.** Claimed work, latest checkpoint and its evidence. | **Documents.** Every checkpoint document with its status and next action. |
+| ![Overview](docs/screenshots/dashboard-overview.png) | ![Closed project](docs/screenshots/dashboard-project-closed.png) |
+| **Overview.** Counts by evidence-derived state, including deferred and cancelled work. | **Closed project.** The folio supplies lifecycle; history stays visible, actionable next steps are suppressed, and unfinished work is flagged. |
+| ![Agents](docs/screenshots/dashboard-agent-checkpoints.png) | ![Documents](docs/screenshots/dashboard-documents.png) |
+| **Agents and checkpoints.** Claimed work, the latest checkpoint, and its evidence. | **Documents.** Checkpoint documents with status and next action. |
 
-## Agents: MCP + skill
+See [`docs/dashboard-plan.md`](docs/dashboard-plan.md),
+[`docs/checkpoint-schema.md`](docs/checkpoint-schema.md) and
+[`docs/agent-checkpoint-convention.md`](docs/agent-checkpoint-convention.md).
 
-tracker serves **Streamable HTTP MCP** natively at `POST /mcp` (stateless,
-tools-only; `GET /mcp` returns `405`). The tools ship inside the binary, so
-clients never drift out of sync with the server.
+## Configuration
 
-All **26 MCP tools**:
-- **Docs:** `list_docs`, `get_doc`, `get_raw`, `create_doc`, `update_doc`,
-  `lock_status`, `retag_doc`, `soft_delete_doc`, `restore_doc`,
-  `hard_delete_doc`, `list_tags`
-- **Folios:** `list_folios`, `create_folio`, `get_folio`, `get_folio_file`,
-  `add_folio_file`
-- **Tasks:** `list_tasks`, `get_task`, `enqueue_task`, `claim_task`,
-  `complete_task`
-- **Workspaces:** `list_workspaces`, `create_workspace`
-- **Actors & changes:** `list_actors`, `actor_activity`, `list_changes`
+First-run defaults keep the service on loopback, store blobs locally and leave
+auth off. All settings come from `.env`.
 
-Every scoped tool accepts an optional per-call `workspace` argument (refused on
-confined tokens; ignored by `list_workspaces` / `create_workspace`).
-[`skills/tracker/SKILL.md`](skills/tracker/SKILL.md) is the matching agent skill
-covering when and how to consult tracker.
+| Goal | Setting |
+| --- | --- |
+| Move off port 8770 | `PORT=8771`, `BASE_URL=http://127.0.0.1:8771` |
+| Let other machines connect | `BIND_ADDR=<LAN/Tailscale IP>`, `BASE_URL`, `API_TOKENS` |
+| Store blobs in S3/R2/MinIO | `STORAGE_TYPE=s3` plus `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` |
+| Require bearer tokens | `API_TOKENS=<token>` (`openssl rand -hex 32`) |
+| Require `X-Actor` on a trusted network | `REQUIRE_ACTOR=true` when `API_TOKENS` is empty |
+| Choose the default workspace | `DEFAULT_WORKSPACE=<name>` |
+| Send OpenTelemetry traces | `OTEL_EXPORTER_OTLP_ENDPOINT=http://<collector>:4318` |
 
-## Identity, auth & going multi-machine
-
-Keep **attribution** separate from **access control**:
-
-- **`X-Actor`** is *who did it* — required on every mutating call and recorded as
-  author, lease owner, and task claimant. It is self-asserted attribution
-  between cooperating agents, not authentication.
-- **`API_TOKENS`** is *who gets in* — comma-separated bearer tokens (`empty` =
-  auth off). Append `:<workspace>` (`tok-a:personal,tok-b:work`) to confine a
-  token to one workspace. Unauthenticated: `/healthz`, `/version`,
-  `/openapi.yaml`, `/llms.txt`, `/usage.md`, static UI assets, and HMAC-signed
-  `/blobs/...` links. `/metrics` requires a token when `API_TOKENS` is set.
-- **`REQUIRE_ACTOR=true`** (when `API_TOKENS` is empty) requires a non-blank
-  `X-Actor` on every API/MCP request — useful on a trusted private overlay where
-  reachability is the security boundary. Health checks, static assets, and
-  signed blob URLs remain exempt.
-
-To expose tracker across a LAN, Tailscale, or ZeroTier network, bind that
-interface in `.env` and enable `API_TOKENS`:
+Across a LAN, Tailscale or ZeroTier, bind the interface, point `BASE_URL` at the
+address clients use, and turn on `API_TOKENS`:
 
 ```bash
 # .env
@@ -189,267 +158,124 @@ API_TOKENS=<output of: openssl rand -hex 32>
 docker compose up -d --build --wait
 ```
 
-`scripts/smoke.sh` and `scripts/seed.sh` read `API_TOKENS` from `.env`
-automatically.
+Both helper scripts pick `API_TOKENS` up from `.env`.
 
-## API overview
+## HTTP and MCP surface
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/healthz` · `/version` · `/openapi.yaml` · `/llms.txt` | health (pings Postgres), version, OpenAPI spec, agent cheatsheet |
-| `POST` | `/mcp` | native Streamable HTTP MCP endpoint |
-| `POST · GET` | `/docs` | create (`content` or `content_base64` seeds v1); list/search (`?q=&mode=&kind=&tag=&deleted=&view=&limit=&offset=`) |
-| `GET · PUT · PATCH · DELETE` | `/docs/{id}` | read; write bytes (`X-Lease-Token` + `If-Match`); relabel; hard-delete (`confirm` = exact slug) |
-| `POST` | `/docs/{id}/soft-delete` · `/docs/{id}/restore` | recoverable delete (`cascade=true` for non-empty folios) · restore |
-| `GET` | `/docs/{id}/raw` · `/docs/{id}/revisions[/{v}/raw]` | content bytes · revision history |
-| `POST · GET · DELETE` | `/docs/{id}/lock` | acquire/renew (`409` if held) · status · release |
-| `GET` | `/tags` | tag vocabulary with counts |
-| `GET · POST` | `/folios` · `/folios/{slug}` · `/folios/{slug}/files[/{filename}[/raw]]` | collections + member files |
-| `POST · GET` | `/tasks[/{id}]` · `/tasks/claim` · `/tasks/{id}/claim` · `/tasks/{id}/complete` | task queue: enqueue, list (`?status=`), FIFO or ID claim, claimant-only complete |
-| `GET · POST` | `/workspaces` | list or register workspaces |
-| `GET` | `/actors` · `/actors/{name}/activity` | actor registry + recent writes |
-| `GET` | `/changes` · `/changes/stream` | cursor-paged change feed (`?since=&kind=&limit=`) · SSE stream |
-| `GET · POST` | `/admin/compaction` · `/admin/compaction/{run\|pause\|resume\|stop}` | blob compaction state & control (requires unconfined token if auth is on) |
-| `GET` | `/metrics` | Prometheus exposition (`tracker_blob_reads_total`, `tracker_compaction_*`) |
+The server speaks native Streamable HTTP MCP at `POST /mcp` (stateless,
+tools-only; `GET /mcp` returns 405) and a REST API for everything else. MCP tools
+cover documents, folios, tasks, workspaces, actors and changes. Every scoped
+tool accepts an optional `workspace` argument, except the workspace management
+tools; confined tokens cannot use it to escape their workspace.
+[`skills/tracker/SKILL.md`](skills/tracker/SKILL.md) is the matching agent skill.
 
-The authoritative reference is [`openapi.yaml`](openapi.yaml) (served live at
-`/openapi.yaml`).
+The main REST areas are:
 
-- **Envelopes & views:** Single resources wrap under type (`{"document":…}`,
-  `{"folio":…}`, `{"task":…}`, `{"lock":…}`); lists return
-  `count/total/limit/offset`; errors return `{"error":{"code","message",…}}`.
-  `view=summary` is the REST default; `view=table` (`{cols,rows}`) is the MCP
-  default; `view=full` returns whole objects.
-- **Multi-segment folio slugs:** `{id}` accepts UUIDs or slugs including
-  `myfolio/file.md`. A file literally named `raw`, `lock`, `soft-delete`, or
-  `restore` collides with suffix routes — address it via
-  `/folios/{slug}/files/{filename}` or UUID.
-- **Soft vs. hard delete:** Prefer `POST /docs/{id}/soft-delete` (excluded from
-  default search, revision history preserved, restorable). `DELETE /docs/{id}`
-  is permanent and always requires `confirm` equal to the exact slug; non-empty
-  folios require `cascade=true` on either delete.
+- `/docs` and `/docs/{id}` - create, read, search, write, relabel, lock, delete,
+  restore, revisions and raw content.
+- `/folios` and `/folios/{slug}/files` - collections and members.
+- `/tasks`, `/tasks/claim` and `/tasks/{id}/complete` - the work queue.
+- `/workspaces`, `/actors` and `/changes` (plus `/changes/stream`).
+- `/admin/compaction` and `/metrics` - operations.
 
-## Operations & internals
+Single resources are wrapped by type (`document`, `folio`, `task`, `lock`);
+lists include paging fields; errors look like
+`{"error":{"code","message",...}}`. REST returns summaries by default, MCP returns tables, and `view=full` returns
+whole objects.
+[`openapi.yaml`](openapi.yaml) is authoritative and is served at
+`/openapi.yaml`.
 
-<details>
-<summary><strong>Deploying, updating &amp; local development</strong></summary>
+A few behaviors worth knowing:
+
+- Folio slugs may contain `/`. A member named `raw`, `lock`, `soft-delete` or
+  `restore` is shadowed by the suffix route; address it through
+  `/folios/{slug}/files/{filename}` or by UUID.
+- Prefer `POST /docs/{id}/soft-delete`: it hides the document from default
+  search while keeping revisions, and can be undone. Hard delete
+  (`DELETE /docs/{id}`) cannot be undone: it requires `confirm` matching the
+  slug exactly, and a non-empty folio additionally needs `cascade=true`.
+
+## Operations
+
+### Source builds, updates and upgrades
 
 ```bash
-make deploy              # build image from this working tree and restart
-make status              # pinned TRACKER_IMAGE vs live /version
-make up                  # build/start the source stack + smoke-test
-make down                # stop stack (pgdata volume survives)
-make logs                # tail tracker container logs
-make smoke               # run scripts/smoke.sh against running instance
-make test                # run suite against throwaway pgvector container (needs Go)
-make test-docker         # same, running Go in a container too (Docker only)
-make build               # compile local ./tracker binary with version stamped
-# only for an image you published or trust (IMAGE has no default):
-make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>   # pin, pull, restart, smoke-test
+make deploy    # build from this working tree and restart
+make status    # pinned image vs running /version
+make up        # build/start from .env, then smoke-test
+make down      # stop the stack (the pgdata volume survives)
+make logs      # follow the server logs
+make smoke     # check a running instance
+make test      # Go tests against a scratch pgvector container (needs Go)
+make test-docker  # the same, with Go in a container
+make build     # compile ./tracker with the version stamped in
 ```
 
-**Source builds vs. published images:** this fork does not publish a container
-image. `docker compose up -d --build` and `make deploy` build it from the
-working tree. The upstream project publishes `ghcr.io/chicagobuss/tracker`; run
-it only if you intentionally want upstream behavior. `make update` has no
-default image and is only for a package you published or trust:
-`make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>` pins `TRACKER_IMAGE` in
-`.env`, pulls, restarts, smoke-tests and prints `/version`. Rolling back is the
-same command with an earlier tag. Do not set `COMPOSE_FILE` to include
-`compose.build.yml` when using `make update`.
-
-To upgrade a source install: `git pull && make deploy` (or re-run the quickstart
-compose command).
-
-The binary embeds `git describe --tags --always --dirty`, logged at startup,
-served at `/version`, and written to each backup's `manifest.json`. Running
-directly without containers:
-`make build && set -a && . ./.env && set +a && ./tracker`.
-
-**Tests:** Lease/CAS and `SKIP LOCKED` semantics live in Postgres, so DB-backed
-tests require `TEST_DATABASE_URL` (`make test` / `make test-docker` manage a
-scratch `pgvector` container automatically) and skip cleanly when unset so bare
-`go test ./...` stays green.
-
-</details>
-
-<details>
-<summary><strong>Multi-interface host networking (Linux)</strong></summary>
-
-To bind several interfaces at once (e.g. loopback + LAN + Tailscale/ZeroTier),
-use [`compose.host.yml`](compose.host.yml) and list comma-separated addresses in
-`LISTEN_ADDR`:
+This project does not publish a container image. To upgrade a source install:
 
 ```bash
-# .env
-LISTEN_ADDR=127.0.0.1:8770,192.168.1.100:8770,10.10.10.10:8770
+git pull
+make deploy
 ```
 
-```bash
-docker compose -f docker-compose.yml -f compose.host.yml up -d
-```
+`make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>` exists only for an image
+you published or trust; `IMAGE` has no default and the start uses `--no-build`
+after the pull so a source build cannot be mistaken for the published image.
 
-This is Linux-only (`network_mode: host` is a no-op on Docker Desktop for
-macOS/Windows). Verify with `scripts/smoke.sh`, since the default loopback
-healthcheck is disabled in host mode.
+### Backup and restore
 
-</details>
-
-<details>
-<summary><strong>S3 / R2 / MinIO blobs &amp; switching storage backends</strong></summary>
-
-Set `STORAGE_TYPE=s3` and the four `S3_*` variables before starting:
+Postgres holds the index and blobs hold content, so a backup needs both.
+`scripts/backup.sh` dumps the database, folds the content store into shared
+packs, and writes a snapshot (`db.dump`, `keys.txt`, `manifest.json`). The
+snapshot alone is incomplete: the packs carry the blob bytes.
 
 ```bash
-# .env (Cloudflare R2 example)
-STORAGE_TYPE=s3
-S3_ENDPOINT=<account-id>.r2.cloudflarestorage.com
-S3_ACCESS_KEY=<r2 access key id>
-S3_SECRET_KEY=<r2 secret access key>
-S3_BUCKET=tracker-blobs
-S3_USE_SSL=true
-```
-
-For AWS S3 use `S3_ENDPOINT=s3.<region>.amazonaws.com` (`S3_USE_SSL=true`); for
-MinIO / RustFS use `S3_ENDPOINT=host:9000` (`S3_USE_SSL=false` over plain HTTP
-on a private net). tracker auto-creates the bucket if credentials permit, and
-refuses to start if any of the four `S3_*` variables are missing.
-
-To move an existing store between local files and S3, use `migrate-blobs` — it
-verifies every blob's sha256, is non-destructive and idempotent, and prints the
-`.env` cutover step:
-
-```bash
-tracker migrate-blobs --to file --blob-dir ./data/blobs   # S3 -> local files
-tracker migrate-blobs --to s3                             # local files -> S3
-# flags: --dry-run (check + count only), --verify (re-read from destination)
-```
-
-</details>
-
-<details>
-<summary><strong>Backup &amp; restore</strong></summary>
-
-State lives in Postgres (index) and blobs (content). `scripts/backup.sh` dumps
-Postgres **first** (writes are blob-first, so every referenced key already
-exists), then folds the content store into shared content-addressed pack files
-(`O(new blobs)`, stored once rather than `BACKUP_KEEP` times). Each tarball
-(`db.dump` + `keys.txt` + `manifest.json`) depends on those packs — **a snapshot
-without the packs is not a full restore**.
-
-```bash
-scripts/backup.sh                 # -> ./backups/tracker-backup-<ts>.tar.gz (+ packs/)
-scripts/backup.sh --upload        # also push packs + archive to BACKUP_S3_*
-scripts/backup.sh --if-changed    # skip when content tables haven't changed (for cron)
-
-# Example cron (hourly, upload only on change; BACKUP_KEEP defaults to 48 local tarballs):
-# 7 * * * * /path/to/tracker/scripts/backup.sh --if-changed --upload >> /path/to/tracker/backups/backup.log 2>&1
+scripts/backup.sh                 # ./backups/tracker-backup-<ts>.tar.gz (+ packs/)
+scripts/backup.sh --upload        # also upload to BACKUP_S3_*
+scripts/backup.sh --if-changed    # for cron: skip unchanged content
 
 scripts/restore.sh ./backups/tracker-backup-<ts>.tar.gz
 scripts/restore.sh --from-s3 tracker-backup-<ts>.tar.gz
 docker compose up -d --build tracker
 ```
 
-On a **fresh machine**: clone this fork, create `.env`, run
-`docker compose up -d postgres`, run `scripts/restore.sh`, then
-`docker compose up -d --build tracker` (builds this fork's source). `scripts/restore.sh` derives required keys from
-the restored database itself and pulls them via `scripts/s3util.py` /
-`scripts/blobpack.py`.
+On a fresh machine, clone this repo, create `.env`, start Postgres
+(`docker compose up -d postgres`), restore, then start the server from source.
+`restore.sh` derives the keys it needs from the restored database.
+[`scripts/restore-instructions.md`](scripts/restore-instructions.md) has the
+bare-metal path.
 
-</details>
+### Blob compaction
 
-<details>
-<summary><strong>Blob compaction</strong></summary>
+Repeated revisions store repeated blobs. With compaction enabled, cold blobs are
+packed in the background using the smallest of raw bytes, zstd with a trained
+dictionary, or a zstd delta against a previous revision. It is controlled by
+`COMPACTION`, `COMPACT_AFTER`, `COMPACT_GRACE`, `COMPACT_BATCH` and the
+`/admin/compaction/*` endpoints.
 
-Because every revision stores its own blob, small repeated edits waste space
-(on one real store, 44.7 MB of content across 15.7k files took 116 MB on ZFS).
-With compaction enabled, tracker packs cold blobs in the background through the
-configured backend:
+## Security model
 
-- Stores each blob as the smallest of: raw bytes, zstd with a store-trained
-  dictionary, or zstd delta against the previous revision (chains capped at 16,
-  like keyframes). On the store above, packing cut disk use to ~12.8 MB (3.5x)
-  in a few hundred packs.
-- Packs are content-addressed (`packs/<sha256>`), decoded and verified before
-  referencing. Reads check packs first, verify the sha256, and fall back to loose
-  copies.
-- Loose copies are only deleted after `COMPACT_GRACE`, and only after re-verifying
-  that the packed copy decodes cleanly.
+Run this on loopback or a private network. It has no built-in TLS, user accounts
+or encryption at rest; put it behind a trusted TLS-terminating proxy and set
+`API_TOKENS` before exposing it further.
 
-```bash
-# .env
-COMPACTION=manual        # off (default) | manual | auto
-COMPACT_AFTER=1h         # pack blobs older than this
-COMPACT_GRACE=24h        # delete loose copy after this grace period
-COMPACT_BATCH=200        # blobs per step
-```
+Workspaces are enforced for documents, tasks, actors and tags by Postgres RLS.
+Blob content is addressed by hash: a signed content URL is a short-lived bearer
+capability independent of workspace, and an unconfined token can fetch a known
+hash. Workspace-confined tokens cannot fetch a bare hash without a signature.
+Treat blob URLs and hashes as sensitive. Details, limitations and private
+vulnerability reporting are in [`SECURITY.md`](SECURITY.md).
 
-In `manual` mode, grant a packing budget explicitly via `/admin/compaction/*`
-(requires an unconfined token if `API_TOKENS` is set):
+## Contributing
 
-```bash
-curl -s $T/admin/compaction                           # state, backlog, ratio, last step
-curl -s -X POST "$T/admin/compaction/run?blobs=500"   # manual: pack up to 500 more blobs
-curl -s -X POST $T/admin/compaction/pause             # pause packing + reclaim (persisted)
-curl -s -X POST $T/admin/compaction/resume
-curl -s -X POST $T/admin/compaction/stop              # drop remaining manual budget
-```
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). In short: build from source, run the Go
+and continuity tests, use fictional data in fixtures, and never commit secrets.
 
-`GET /metrics` exposes Prometheus gauges and counters (`tracker_compaction_*`,
-`tracker_blob_reads_total{source=loose|pack|fallback}`).
+## License and upstream
 
-</details>
+MIT. See [`LICENSE`](LICENSE) and the vendored web-asset notices in
+[`web/static/NOTICES.md`](web/static/NOTICES.md).
 
-<details>
-<summary><strong>OpenTelemetry tracing</strong></summary>
-
-Tracing is off until `OTEL_EXPORTER_OTLP_ENDPOINT` (or
-`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set; then tracker exports spans over
-OTLP/HTTP.
-
-- HTTP spans are named by matched route (`GET /docs/{id}`, not the raw path) and
-  carry `tracker.workspace` and `tracker.actor`.
-- MCP calls add `mcp.tool` and set `resource.name` to `POST /mcp <tool>` so
-  Datadog and similar backends group each tool as its own endpoint.
-- Postgres queries emit child spans with SQL text (never arguments).
-- `/healthz` and `/version` are excluded.
-- `OTEL_SERVICE_NAME` defaults to `tracker`; standard `OTEL_*` variables
-  (`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`,
-  `OTEL_TRACES_SAMPLER`, …) work as usual.
-
-</details>
-
-<details>
-<summary><strong>Releasing (maintainers)</strong></summary>
-
-This export does **not** publish images or releases. CI runs the Go tests,
-continuity tests, a clean source install and a validation-only image build.
-There is no package push and no release job.
-
-If publication is deliberately enabled later (workflow `packages: write`,
-`push: true`, and a release job), a maintainer would push an annotated `v*` tag
-and then verify the package and release manually:
-
-```bash
-git tag -a v1.7.2 -m "v1.7.2 - Short title
-
-What changed and why."
-git push origin v1.7.2
-```
-
-- `test` runs `gofmt`, `go vet`, `go build`, and `go test -race` against a real
-  `pgvector:pg17` service (Forgejo CI mirrors `test` and builds local runner
-  images on pushes to `main` and PRs).
-- `image` currently builds only for validation; it never pushes.
-- No `release` job exists in this repository.
-
-</details>
-
-## What it isn't
-
-It's a personal tool that got useful and runs daily, and it's honest about that.
-There's no clustering, no multi-tenant SaaS, and no hosted version — it expects a
-private network (LAN, Tailscale, ZeroTier) and the backup scripts in the repo.
-
-MIT licensed. Issues and PRs welcome, though I can't promise how fast I'll get
-to them.
+Upstream project: [chicagobuss/tracker](https://github.com/chicagobuss/tracker)
+by [Joshua Buss](https://chicagobuss.dev). This fork keeps the MIT license and
+upstream attribution; the technical service name remains `tracker`.

@@ -16,7 +16,7 @@ secret.
 
 The source is public — no GitHub account required:
 
-    git clone https://github.com/Rare-Object-Labs/project-tracker-public.git
+    git clone https://github.com/Rare-Object-Labs/multi-agent-project-tracker.git
 
 This fork does not publish a container image. Build it from source with the
 compose command below, or use your own trusted image built from this source.
@@ -54,7 +54,7 @@ automatically.
 
 ## The easy path (with the repo)
 
-    git clone https://github.com/Rare-Object-Labs/project-tracker-public.git && cd project-tracker-public
+    git clone https://github.com/Rare-Object-Labs/multi-agent-project-tracker.git && cd multi-agent-project-tracker
     cp .env.example .env      # then set the variables named below
 
 Set in `.env`: `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_PREFIX`,

@@ -172,7 +172,7 @@ echo "backup ready: $TAR ($(du -h "$TAR" | cut -f1)) — $DOCS docs, $BLOBS keys
 | snapshot format | pack-v1 (db.dump + keys.txt; blob bytes live in the packs) |
 | tracker version | $BINVER |
 | image | ${TRACKER_IMAGE:-not published by this fork; build from source} (upstream: ghcr.io/chicagobuss/tracker) |
-| source | https://github.com/Rare-Object-Labs/project-tracker-public (upstream: https://github.com/chicagobuss/tracker) |
+| source | https://github.com/Rare-Object-Labs/multi-agent-project-tracker (upstream: https://github.com/chicagobuss/tracker) |
 FACTS
   sed -n '/<!-- FACTS -->/,$p' scripts/restore-instructions.md | tail -n +2
 } > "$OUT_DIR/RESTORE.md"
