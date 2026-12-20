@@ -20,13 +20,21 @@ import (
 //go:embed web
 var webFS embed.FS
 
-func bearerOK(cfg Config, r *http.Request) bool {
+func bearerToken(r *http.Request) (string, bool) {
 	const p = "Bearer "
 	tok := r.Header.Get("Authorization")
 	if len(tok) <= len(p) || tok[:len(p)] != p {
+		return "", false
+	}
+	return tok[len(p):], true
+}
+
+func bearerOK(cfg Config, r *http.Request) bool {
+	tok, ok := bearerToken(r)
+	if !ok {
 		return false
 	}
-	_, ok := cfg.APITokens[tok[len(p):]]
+	_, ok = cfg.APITokens[tok]
 	return ok
 }
 
@@ -49,7 +57,16 @@ func blobAdmissionOK(cfg Config, r *http.Request) bool {
 		return true
 	}
 	if len(cfg.APITokens) > 0 {
-		return bearerOK(cfg, r)
+		tok, ok := bearerToken(r)
+		if !ok {
+			return false
+		}
+		// A bare-hash blob fetch is not workspace-scoped, so only an
+		// unconfined token may use it. A token confined to a workspace must
+		// present the signed content_url minted for that workspace's
+		// documents instead.
+		workspace, known := cfg.APITokens[tok]
+		return known && workspace == ""
 	}
 	if cfg.RequireActor {
 		return strings.TrimSpace(r.Header.Get("X-Actor")) != ""

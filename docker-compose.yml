@@ -2,12 +2,13 @@
 # port published on BIND_ADDR (127.0.0.1 by default). This works identically on
 # Linux, macOS, and Windows.
 #
-#   cp .env.example .env && docker compose up -d
+#   cp .env.example .env && docker compose up -d --build
 #
-# It pulls a prebuilt image from GHCR — no Go toolchain, no build wait. To build
-# from source instead (contributors), add the build override:
+# It builds this fork from the working tree - no local Go toolchain and no
+# image registry required. To run a published image instead, set TRACKER_IMAGE
+# and skip --build:
 #
-#   docker compose -f docker-compose.yml -f compose.build.yml up -d --build
+#   TRACKER_IMAGE=ghcr.io/<owner>/<repo>:<tag> docker compose up -d
 #
 # To bind several host interfaces at once (LAN + Tailscale/ZeroTier), use Linux
 # host networking instead:
@@ -38,7 +39,11 @@ services:
       retries: 10
 
   tracker:
-    image: ${TRACKER_IMAGE:-ghcr.io/chicagobuss/tracker:latest}
+    build:
+      context: .
+      args:
+        VERSION: ${TRACKER_VERSION:-dev}
+    image: ${TRACKER_IMAGE:-tracker:local}
     container_name: tracker
     restart: unless-stopped
     env_file:

@@ -8,8 +8,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMPOSE_FILE_PINNED := $(shell sed -n 's/^COMPOSE_FILE=//p' .env 2>/dev/null)
 BUILD ?= $(if $(COMPOSE_FILE_PINNED),,-f docker-compose.yml -f compose.build.yml)
 
-# Where CI publishes. `make update TAG=vX.Y.Z` is how a host runs a release.
-IMAGE ?= ghcr.io/chicagobuss/tracker
+# Image used by `make update`. No default: this fork does not publish one, so a
+# maintainer must name the package explicitly.
+IMAGE ?=
 
 .PHONY: help up update status down logs smoke build image deploy version test test-docker clean
 
@@ -19,15 +20,16 @@ help:
 	      /^[a-z][a-z-]*:/{if(doc!=""){split($$0,t,":"); printf "  \033[36m%-12s\033[0m %s\n", t[1], doc; doc=""}}' \
 	      $(MAKEFILE_LIST)
 
-## start the stack (pulls the published image; no Go toolchain needed)
+## build and start the source stack (no local Go toolchain needed)
 up:
 	@test -f .env || (cp .env.example .env && echo "created .env from .env.example")
 	docker compose up -d --wait
 	@$(MAKE) --no-print-directory smoke
 
-## run a published release on this host: make update TAG=v1.4.2
+## run a published image on this host: make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>
 update:
-	@test -n "$(TAG)" || { echo "usage: make update TAG=vX.Y.Z   (releases: https://github.com/chicagobuss/tracker/releases)"; exit 1; }
+	@test -n "$(IMAGE)" || { echo "refusing: set IMAGE=ghcr.io/<owner>/<repo> (this fork publishes no image by default)"; exit 1; }
+	@test -n "$(TAG)" || { echo "usage: make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>"; exit 1; }
 	@test -f .env || (cp .env.example .env && echo "created .env from .env.example")
 	@case ":$(COMPOSE_FILE_PINNED):" in *compose.build.yml*) \
 	  echo "refusing: COMPOSE_FILE in .env includes compose.build.yml, which pins image: tracker:local"; \
@@ -79,7 +81,7 @@ deploy:
 	@if grep -q '^TRACKER_IMAGE=' .env 2>/dev/null && [ -z "$(BUILD)" ]; then \
 	  echo "refusing: this host is pinned to $$(sed -n 's/^TRACKER_IMAGE=//p' .env) and runs a published"; \
 	  echo "image, so there is nothing to build — 'make deploy' would report success and change nothing."; \
-	  echo "Use 'make update TAG=vX.Y.Z' to move it, or 'make deploy BUILD=-f docker-compose.yml -f compose.build.yml'"; \
+	  echo "Use 'make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>' to move it, or 'make deploy' to build from source"; \
 	  echo "to deliberately build from source here."; exit 1; fi
 	TRACKER_VERSION=$(VERSION) docker compose $(BUILD) up -d --build tracker
 

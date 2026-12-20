@@ -20,7 +20,7 @@ Docker build compiles the binary inside the container.
 ```bash
 git clone https://github.com/Rare-Object-Labs/project-tracker-public.git && cd project-tracker-public
 cp .env.example .env          # set PGPASSWORD before the first start
-docker compose -f docker-compose.yml -f compose.build.yml up -d --build --wait
+docker compose up -d --build --wait
 scripts/seed.sh               # welcome doc + getting-started folio (optional)
 scripts/smoke.sh              # proves create -> lock -> write -> read round-trip
 ```
@@ -186,7 +186,7 @@ API_TOKENS=<output of: openssl rand -hex 32>
 ```
 
 ```bash
-docker compose -f docker-compose.yml -f compose.build.yml up -d --build --wait
+docker compose up -d --build --wait
 ```
 
 `scripts/smoke.sh` and `scripts/seed.sh` read `API_TOKENS` from `.env`
@@ -237,28 +237,29 @@ The authoritative reference is [`openapi.yaml`](openapi.yaml) (served live at
 ```bash
 make deploy              # build image from this working tree and restart
 make status              # pinned TRACKER_IMAGE vs live /version
-make up                  # start stack from .env + smoke-test (configured image)
+make up                  # build/start the source stack + smoke-test
 make down                # stop stack (pgdata volume survives)
 make logs                # tail tracker container logs
 make smoke               # run scripts/smoke.sh against running instance
 make test                # run suite against throwaway pgvector container (needs Go)
 make test-docker         # same, running Go in a container too (Docker only)
 make build               # compile local ./tracker binary with version stamped
-# only for a published image you trust (IMAGE defaults to upstream):
-make update TAG=vX.Y.Z   # pin TRACKER_IMAGE, pull, restart, smoke-test
+# only for an image you published or trust (IMAGE has no default):
+make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>   # pin, pull, restart, smoke-test
 ```
 
-**Source builds vs. published images:** this fork does not currently publish a
-container image. Its quickstart builds from the working tree
-(`docker compose -f docker-compose.yml -f compose.build.yml up -d --build` or
-`make deploy`). The upstream project publishes `ghcr.io/chicagobuss/tracker`,
-which you can run only if you want upstream behavior. If you publish or trust a
-GHCR image for this fork, set `IMAGE` and `make update TAG=vX.Y.Z` pins
-`TRACKER_IMAGE` in `.env`, pulls that image, restarts, smoke-tests, and prints
-`/version`. `IMAGE` defaults to the upstream package, so override it for your
-own. Rolling back is the same command with an earlier tag. Hosts intentionally building from
-source should not set `COMPOSE_FILE` to include `compose.build.yml` when using
-`make update`; use `make deploy` for source builds.
+**Source builds vs. published images:** this fork does not publish a container
+image. `docker compose up -d --build` and `make deploy` build it from the
+working tree. The upstream project publishes `ghcr.io/chicagobuss/tracker`; run
+it only if you intentionally want upstream behavior. `make update` has no
+default image and is only for a package you published or trust:
+`make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>` pins `TRACKER_IMAGE` in
+`.env`, pulls, restarts, smoke-tests and prints `/version`. Rolling back is the
+same command with an earlier tag. Do not set `COMPOSE_FILE` to include
+`compose.build.yml` when using `make update`.
+
+To upgrade a source install: `git pull && make deploy` (or re-run the quickstart
+compose command).
 
 The binary embeds `git describe --tags --always --dirty`, logged at startup,
 served at `/version`, and written to each backup's `manifest.json`. Running
@@ -346,12 +347,12 @@ scripts/backup.sh --if-changed    # skip when content tables haven't changed (fo
 
 scripts/restore.sh ./backups/tracker-backup-<ts>.tar.gz
 scripts/restore.sh --from-s3 tracker-backup-<ts>.tar.gz
-docker compose up -d tracker
+docker compose up -d --build tracker
 ```
 
-On a **fresh machine**: clone the repo, create `.env`, run
+On a **fresh machine**: clone this fork, create `.env`, run
 `docker compose up -d postgres`, run `scripts/restore.sh`, then
-`docker compose up -d tracker`. `scripts/restore.sh` derives required keys from
+`docker compose up -d --build tracker` (builds this fork's source). `scripts/restore.sh` derives required keys from
 the restored database itself and pulls them via `scripts/s3util.py` /
 `scripts/blobpack.py`.
 
@@ -421,11 +422,16 @@ OTLP/HTTP.
 <details>
 <summary><strong>Releasing (maintainers)</strong></summary>
 
-Push an annotated `v*` tag to trigger the GitHub Actions pipeline (`test` →
-`image` → `release`):
+This export does **not** publish images or releases. CI runs the Go tests,
+continuity tests, a clean source install and a validation-only image build.
+There is no package push and no release job.
+
+If publication is deliberately enabled later (workflow `packages: write`,
+`push: true`, and a release job), a maintainer would push an annotated `v*` tag
+and then verify the package and release manually:
 
 ```bash
-git tag -a v1.7.2 -m "v1.7.2 — Short title
+git tag -a v1.7.2 -m "v1.7.2 - Short title
 
 What changed and why."
 git push origin v1.7.2
@@ -434,14 +440,8 @@ git push origin v1.7.2
 - `test` runs `gofmt`, `go vet`, `go build`, and `go test -race` against a real
   `pgvector:pg17` service (Forgejo CI mirrors `test` and builds local runner
   images on pushes to `main` and PRs).
-- `image` builds and pushes this repo's GHCR package at
-  `ghcr.io/<owner>/<repo>:vX.Y.Z` (and `sha-<short>`), when image publishing is
-  enabled for the repository. `latest` tracks `main`, not tags — pin `vX.Y.Z` for stable
-  deploys.
-- `release` turns the tag annotation into the GitHub Release (first line = title,
-  body = notes) only after `image` succeeds; re-running is safe if the release
-  already exists. Use `-a` (lightweight tags fall back to auto-generated PR
-  notes).
+- `image` currently builds only for validation; it never pushes.
+- No `release` job exists in this repository.
 
 </details>
 

@@ -1,6 +1,6 @@
 # Forgejo mirror CI: test against a Postgres service on the job network, then
 # build an image on a runner with Docker socket access. Images remain local to
-# the runner; the GitHub workflow publishes to GHCR.
+# the runner; the GitHub workflow builds for validation only in this export.
 name: ci
 
 on:

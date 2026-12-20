@@ -75,6 +75,10 @@ func TestBlobAdmissionMatchesConfiguredAuthMode(t *testing.T) {
 		{name: "actor-only rejects forged signature", cfg: Config{RequireActor: true, BlobSigningKey: key}, target: "/blobs/sha256/test?e=1&s=forged"},
 		{name: "token mode rejects actor alone", cfg: Config{APITokens: map[string]string{"secret": ""}, RequireActor: true, BlobSigningKey: key}, target: "/blobs/sha256/test", actor: "browser"},
 		{name: "token mode accepts bearer", cfg: Config{APITokens: map[string]string{"secret": ""}, BlobSigningKey: key}, target: "/blobs/sha256/test", authorization: "Bearer secret", want: true},
+		{name: "token mode rejects unknown bearer", cfg: Config{APITokens: map[string]string{"secret": ""}, BlobSigningKey: key}, target: "/blobs/sha256/test", authorization: "Bearer other"},
+		{name: "token mode rejects unsigned confined bearer", cfg: Config{APITokens: map[string]string{"secret": "default"}, BlobSigningKey: key}, target: "/blobs/sha256/test", authorization: "Bearer secret"},
+		{name: "token mode accepts confined bearer for live signature", cfg: Config{APITokens: map[string]string{"secret": "default"}, BlobSigningKey: key}, target: signedPath, want: true},
+		{name: "token mode accepts unconfined bearer beside confined", cfg: Config{APITokens: map[string]string{"secret": "default", "admin": ""}, BlobSigningKey: key}, target: "/blobs/sha256/test", authorization: "Bearer admin", want: true},
 		{name: "token mode accepts live signature", cfg: Config{APITokens: map[string]string{"secret": ""}, BlobSigningKey: key}, target: signedPath, want: true},
 	}
 
@@ -87,6 +91,40 @@ func TestBlobAdmissionMatchesConfiguredAuthMode(t *testing.T) {
 				t.Fatalf("blobAdmissionOK() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestVendoredWebAssetsArePinnedAndLicensed(t *testing.T) {
+	purify, err := webFS.ReadFile("web/static/purify.min.js")
+	if err != nil {
+		t.Fatalf("read embedded DOMPurify: %v", err)
+	}
+	if !strings.Contains(string(purify), "DOMPurify 3.5.2") {
+		t.Fatal("DOMPurify version is not the reviewed 3.5.2 pin")
+	}
+	marked, err := webFS.ReadFile("web/static/marked.min.js")
+	if err != nil {
+		t.Fatalf("read embedded marked: %v", err)
+	}
+	if !strings.Contains(string(marked), "marked v13.0.3") {
+		t.Fatal("marked version is not the reviewed 13.0.3 pin")
+	}
+	for _, name := range []string{
+		"web/static/DOMPurify.LICENSE",
+		"web/static/DOMPurify.LICENSE-MPL",
+		"web/static/marked.LICENSE",
+		"web/static/NOTICES.md",
+	} {
+		if _, err := webFS.ReadFile(name); err != nil {
+			t.Errorf("missing redistribution notice %s: %v", name, err)
+		}
+	}
+	index, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded web UI: %v", err)
+	}
+	if strings.Contains(string(index), "CUSTOM_ELEMENT_HANDLING") {
+		t.Error("sanitizer must not enable CUSTOM_ELEMENT_HANDLING")
 	}
 }
 

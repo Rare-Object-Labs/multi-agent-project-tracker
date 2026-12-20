@@ -19,9 +19,7 @@ The source is public — no GitHub account required:
     git clone https://github.com/Rare-Object-Labs/project-tracker-public.git
 
 This fork does not publish a container image. Build it from source with the
-compose override below, or use your own trusted image. The upstream project
-image (`ghcr.io/chicagobuss/tracker`) exists, but only use it if your restored
-schema matches that version.
+compose command below, or use your own trusted image built from this source.
 
 ## What is in the bucket
 
@@ -70,7 +68,7 @@ Set in `.env`: `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_PREFIX`,
 Then start the service with `.env` pointing at that database and blob store.
 Build from source (no published fork image is required):
 
-    docker compose -f docker-compose.yml -f compose.build.yml up -d --build
+    docker compose up -d --build
 
 ## The bare path (no repo, no scripts)
 

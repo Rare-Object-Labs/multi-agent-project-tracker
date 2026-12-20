@@ -1,5 +1,6 @@
-# Build tracker from the working tree instead of pulling the GHCR image.
-# For contributors and for testing local changes:
+# Explicit source-build override. docker-compose.yml already builds from the
+# working tree by default; this file pins the local image name and is kept for
+# scripts and CI that name the override explicitly:
 #
 #   docker compose -f docker-compose.yml -f compose.build.yml up -d --build
 #

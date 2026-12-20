@@ -227,7 +227,7 @@
 
 <pre><code>git clone https://github.com/Rare-Object-Labs/project-tracker-public.git &amp;&amp; cd project-tracker-public
 cp .env.example .env
-docker compose -f docker-compose.yml -f compose.build.yml up -d --build --wait   <span class="comment"># Postgres + tracker built from source</span>
+docker compose up -d --build --wait   <span class="comment"># Postgres + tracker built from source</span>
 scripts/seed.sh               <span class="comment"># a welcome doc, so it isn't empty</span>
 scripts/smoke.sh              <span class="comment"># proves a write round-trips</span></code></pre>
 
