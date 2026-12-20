@@ -14,6 +14,10 @@ IMAGE ?=
 
 .PHONY: help up update status down logs smoke build image deploy version test test-docker clean
 
+# Extra flags for the compose start in `up` (e.g. --no-build after pulling a
+# published image).
+UP_FLAGS ?=
+
 ## show this help
 help:
 	@awk '/^## /{doc=substr($$0,4); next} \
@@ -23,7 +27,7 @@ help:
 ## build and start the source stack (no local Go toolchain needed)
 up:
 	@test -f .env || (cp .env.example .env && echo "created .env from .env.example")
-	docker compose up -d --wait
+	docker compose up -d --wait $(UP_FLAGS)
 	@$(MAKE) --no-print-directory smoke
 
 ## run a published image on this host: make update TAG=vX.Y.Z IMAGE=ghcr.io/<owner>/<repo>
@@ -41,7 +45,7 @@ update:
 	else printf 'TRACKER_IMAGE=%s:%s\n' '$(IMAGE)' '$(TAG)' >> .env; fi
 	@echo "pinned TRACKER_IMAGE=$(IMAGE):$(TAG) in .env"
 	docker compose pull tracker
-	@$(MAKE) --no-print-directory up
+	@$(MAKE) --no-print-directory up UP_FLAGS=--no-build
 	@$(MAKE) --no-print-directory status
 
 ## show what this host is pinned to vs what it is actually running
