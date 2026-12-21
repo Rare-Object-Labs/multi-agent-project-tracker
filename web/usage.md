@@ -60,8 +60,9 @@ Behavioral notes:
     `include_plan=true` fetches only the first plan; remaining refs are under
     `plans.not_fetched`.
   - `changes` exposes `scanned` and `has_more`. If the budget drops delivered
-    events, `next_cursor` rolls back to the last delivered cursor and
-    `changes.recovery` instructs `list_changes` from there.
+    events, `next_cursor` rolls back to the ORIGINAL replay cursor (the `since`
+    you sent, or the workspace zero cursor) and `changes.recovery` instructs
+    `list_changes` from there - never from the last discarded event.
   - The continuity CLI exposes the same knobs: `continuity resume
     [--include-plan] [--since <cursor>] [--max-chars N] [--max-bytes N]
     [--event-limit N]`.

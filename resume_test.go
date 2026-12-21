@@ -85,11 +85,11 @@ func TestResumeTaskCompactContextAndBudget(t *testing.T) {
 	}))
 
 	out := resumeCall(t, ctx, resumeTestServer(s), targs{
-		"id": task.ID, "max_chars": float64(200), "max_bytes": float64(4096),
+		"id": task.ID, "max_chars": float64(200), "max_bytes": float64(8192),
 	})
 	raw := toolJSON(t, out)
-	if len(raw) > 4096 {
-		t.Fatalf("resume response = %d bytes, want <= 4096", len(raw))
+	if len(raw) > 8192 {
+		t.Fatalf("resume response = %d bytes, want <= 8192", len(raw))
 	}
 
 	taskOut, _ := out["task"].(map[string]any)
@@ -190,6 +190,59 @@ func TestResumeTaskEnforcesSerializedBudget(t *testing.T) {
 	}
 }
 
+func TestResumeTaskFallbackKeepsCanonicalRetrieval(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Fallback example", json.RawMessage(`{
+		"project":"example-project","plan":"example-project/plan.md"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	deps := []string{}
+	for i := 0; i < 40; i++ {
+		deps = append(deps, fmt.Sprintf("%02d-%s", i, strings.Repeat("d", 400)))
+	}
+	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID, checkpointMeta(task.ID, 1, time.Now().UTC(), map[string]any{
+		"status": "blocked", "summary": strings.Repeat("\u00e9", 5000),
+		"next_action": strings.Repeat("next-", 1000), "current_step": strings.Repeat("step-", 1000),
+		"blocker":    map[string]any{"code": "review", "summary": strings.Repeat("blocker-", 1000)},
+		"depends_on": deps,
+	}))
+	docs, _, err := s.ListDocuments(ctx, "", "", "task:"+task.ID, "", "exclude", 10, 0)
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("checkpoint docs = %d, err %v", len(docs), err)
+	}
+	cpID := docs[0].ID
+	for _, budget := range []float64{4096, 2048} {
+		out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "max_chars": float64(200), "max_bytes": budget})
+		raw := toolJSON(t, out)
+		if len(raw) > int(budget) {
+			t.Fatalf("max_bytes=%v: response = %d bytes", budget, len(raw))
+		}
+		if !json.Valid(raw) {
+			t.Fatalf("max_bytes=%v: invalid JSON", budget)
+		}
+		tr, _ := out["truncation"].(map[string]any)
+		if tr["overall_applied"] != true || tr["do_not_act_until_required_reads"] != true {
+			t.Errorf("max_bytes=%v: truncation = %+v", budget, tr)
+		}
+		req, _ := tr["required_retrieval"].([]string)
+		joined := strings.Join(req, "\n")
+		for _, want := range []string{"get_task " + task.ID, "get_doc " + cpID, "list_changes"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("max_bytes=%v: required_retrieval %v lacks %q", budget, req, want)
+			}
+		}
+		ch, _ := out["changes"].(map[string]any)
+		if ch["replay_cursor"] == nil || ch["replay_cursor"] != ch["next_cursor"] {
+			t.Errorf("max_bytes=%v: changes = %+v", budget, ch)
+		}
+		if rec, _ := ch["recovery"].(map[string]any); rec == nil || rec["since"] != ch["replay_cursor"] {
+			t.Errorf("max_bytes=%v: recovery = %+v", budget, ch["recovery"])
+		}
+	}
+}
+
 func TestResumeTaskMissingCheckpointPreservesTaskConstraints(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -283,7 +336,7 @@ func TestResumeTaskSelectionIgnoresNonCheckpointDocsAndPages(t *testing.T) {
 		t.Errorf("selection = %+v", sel)
 	}
 	limits, _ := out["limits"].(map[string]any)
-	if limits["checkpoint_documents_scanned"] != 205 || limits["checkpoint_documents_truncated"] != false {
+	if limits["checkpoint_documents_scanned"] != 206 || limits["checkpoint_documents_truncated"] != false {
 		t.Errorf("limits = %+v", limits)
 	}
 }
@@ -535,7 +588,14 @@ func TestResumeTaskMeasurement(t *testing.T) {
 	refCalls, refFollowBytes := measureFollowUps(refOnly)
 	refBytes := len(toolJSON(t, refOnly)) + refFollowBytes
 
-	full := resumeCall(t, ctx, srv, targs{"id": task.ID, "include_plan": true})
+	// Prefix workflow: the plan is truncated at 200 chars, so the plan fetch is
+	// mandatory. It can honestly cost more than the baseline; report it.
+	prefix := resumeCall(t, ctx, srv, targs{"id": task.ID, "include_plan": true, "max_chars": float64(200)})
+	prefixCalls, prefixFollowBytes := measureFollowUps(prefix)
+	prefixBytes := len(toolJSON(t, prefix)) + prefixFollowBytes
+
+	// Full-plan workflow: a budget large enough to inline the whole plan.
+	full := resumeCall(t, ctx, srv, targs{"id": task.ID, "include_plan": true, "max_chars": float64(10000)})
 	fullCalls, fullFollowBytes := measureFollowUps(full)
 	fullBytes := len(toolJSON(t, full)) + fullFollowBytes
 
@@ -543,14 +603,19 @@ func TestResumeTaskMeasurement(t *testing.T) {
 	budgetCalls, budgetFollowBytes := measureFollowUps(budgeted)
 	budgetBytes := len(toolJSON(t, budgeted)) + budgetFollowBytes
 
-	t.Logf("resume measurement: baseline=%d bytes (%d calls); ref_only=%d bytes (%d calls); full_equivalent=%d bytes (%d calls); budgeted_equivalent=%d bytes (%d calls)",
-		baselineBytes, baselineCalls, refBytes, 1+refCalls, fullBytes, 1+fullCalls, budgetBytes, 1+budgetCalls)
+	t.Logf("resume measurement: baseline=%d bytes (%d calls); ref_only=%d bytes (%d calls); prefix_plus_followup=%d bytes (%d calls); full_plan=%d bytes (%d calls); budgeted_equivalent=%d bytes (%d calls)",
+		baselineBytes, baselineCalls, refBytes, 1+refCalls, prefixBytes, 1+prefixCalls, fullBytes, 1+fullCalls, budgetBytes, 1+budgetCalls)
+	t.Logf("prefix_plus_followup vs baseline: %d vs %d bytes (%.1f%%) - reported as-is",
+		prefixBytes, baselineBytes, 100*float64(prefixBytes)/float64(baselineBytes))
 
 	if refBytes >= baselineBytes {
 		t.Errorf("ref-only equivalent = %d bytes, baseline = %d; must be smaller", refBytes, baselineBytes)
 	}
 	if fullBytes >= baselineBytes {
-		t.Errorf("full equivalent = %d bytes, baseline = %d; must be smaller", fullBytes, baselineBytes)
+		t.Errorf("full-plan equivalent = %d bytes, baseline = %d; must be smaller", fullBytes, baselineBytes)
+	}
+	if prefixCalls == 0 {
+		t.Error("prefix workflow should require at least one plan follow-up")
 	}
 }
 
