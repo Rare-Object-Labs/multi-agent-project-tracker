@@ -144,8 +144,8 @@ test("resume asks for compact task context in the project workspace", async (t) 
     tracker_url: "http://127.0.0.1:" + port, token_file: tokenFile,
   }));
 
-  const out = await resume({ directory, flags: { since: "ws:hash:1:2", "max-chars": "500", "include-plan": "true" } });
+  const out = await resume({ directory, flags: { since: "ws:hash:1:2", "max-chars": "500", "max-bytes": "4096", "include-plan": "true" } });
   assert.equal(out.schema, "tracker.resume/v1");
   assert.equal(seen.name, "resume_task");
-  assert.deepEqual(seen.args, { id: "t-1", since: "ws:hash:1:2", max_chars: 500, include_plan: true, workspace: "work" });
+  assert.deepEqual(seen.args, { id: "t-1", since: "ws:hash:1:2", max_chars: 500, max_bytes: 4096, include_plan: true, workspace: "work" });
 });

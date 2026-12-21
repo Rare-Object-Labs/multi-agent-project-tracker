@@ -163,6 +163,7 @@ export async function resume({ directory = process.cwd(), env = process.env, fla
   if (flags.since !== undefined) args.since = flags.since;
   if (flags["max-chars"] !== undefined) args.max_chars = Number(flags["max-chars"]);
   if (flags["event-limit"] !== undefined) args.event_limit = Number(flags["event-limit"]);
+  if (flags["max-bytes"] !== undefined) args.max_bytes = Number(flags["max-bytes"]);
   if (flags["include-plan"] !== undefined) args.include_plan = flags["include-plan"] !== "false";
   return client.call("resume_task", args);
 }
@@ -172,7 +173,7 @@ function usage() {
     "usage: continuity <start|checkpoint|stop|show|resume> [--status ...] [--next ...]",
     "       [--evidence ...] [--test ...] [--milestone ...] [--note ...] [--blocker ...] [--actor ...]",
     "       [--summary ...] [--current-step ...] [--next-actor ...]",
-    "       resume: [--include-plan] [--since <cursor>] [--max-chars N] [--event-limit N]",
+    "       resume: [--include-plan] [--since <cursor>] [--max-chars N] [--max-bytes N] [--event-limit N]",
   ].join("\n");
 }
 

@@ -127,6 +127,7 @@ continuity checkpoint --test "node --test -> 34 pass" --evidence "commit abc1234
 continuity stop       --status interrupted --next "resume from plan and Git state"
 continuity show
 continuity resume     --include-plan   # compact task resume context from the MCP resume_task tool
+# optional: --since <cursor>, --max-chars N, --max-bytes N, --event-limit N
 ```
 
 Each write is a new document version (Tracker MCP `update_doc` + `retag_doc` for

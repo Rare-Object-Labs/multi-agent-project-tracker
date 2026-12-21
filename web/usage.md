@@ -41,12 +41,30 @@ Behavioral notes:
   (`{cols, rows}`) over MCP for token efficiency. `list_tasks` defaults to
   `view=full`; `view=summary` returns compact task objects and `view=table` a
   `{cols, rows}` projection.
-- `resume_task` returns a compact resume bundle for one task: task state, the
-  latest checkpoint, plan references, Git refs, verification, blockers, next
-  action, freshness/truncation indicators and a workspace change cursor. Set
-  `include_plan=true` to fetch the referenced plan content; pass `since` from a
-  previous response for incremental changes. Full documents still come from
-  `get_doc`.
+- `resume_task` returns a compact resume bundle for one task: task state and
+  constraints, the latest checkpoint, plan references, Git refs, verification,
+  blockers, next action, selection/freshness/truncation indicators and a
+  workspace change cursor. Full documents still come from `get_doc`.
+  - `max_chars` bounds each free-text field; `max_bytes` (default 32768, min
+    2048) bounds the serialized response. If the budget forces losses,
+    `truncation.dropped` and `truncation.required_retrieval` name what was lost
+    and how to fetch it. When
+    `truncation.do_not_act_until_required_reads` is true, fetch those exact IDs
+    before acting; `incomplete` mirrors that state.
+  - Omissions from unknown or incomplete task payload fields, capped
+    dependencies/evidence and plan prefixes are all reported with retrieval
+    hints. `selection` reports capped scans, mismatched or unjoined checkpoints
+    and legacy read failures; `checkpoint.fresh` is false when selection is
+    uncertain.
+  - Plan changes are matched by plan slug even without `include_plan`.
+    `include_plan=true` fetches only the first plan; remaining refs are under
+    `plans.not_fetched`.
+  - `changes` exposes `scanned` and `has_more`. If the budget drops delivered
+    events, `next_cursor` rolls back to the last delivered cursor and
+    `changes.recovery` instructs `list_changes` from there.
+  - The continuity CLI exposes the same knobs: `continuity resume
+    [--include-plan] [--since <cursor>] [--max-chars N] [--max-bytes N]
+    [--event-limit N]`.
 - Mutating tools require the `X-Actor` header.
 - `hard_delete_doc` requires `confirm` equal to the exact slug; deleting a
   non-empty folio (soft or hard) requires `cascade=true`.

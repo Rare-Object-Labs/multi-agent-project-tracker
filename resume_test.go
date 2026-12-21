@@ -119,11 +119,8 @@ func TestResumeTaskCompactContextAndBudget(t *testing.T) {
 		t.Fatalf("checkpoint = %+v, want present with blocker", cp)
 	}
 	tr, _ := out["truncation"].(map[string]any)
-	if tr["applied"] != true || tr["overall_applied"] != true {
-		t.Errorf("truncation report = %+v, want field and overall truncation", tr)
-	}
-	if req, _ := tr["required_retrieval"].([]string); len(req) == 0 {
-		t.Error("required_retrieval missing after budget trimming")
+	if tr["applied"] != true {
+		t.Errorf("truncation report = %+v, want field truncation", tr)
 	}
 	fresh, _ := out["freshness"].(map[string]any)
 	if fresh["checkpoint_fresh"] != true || fresh["claim_expired"] != false {
@@ -136,12 +133,61 @@ func TestResumeTaskCompactContextAndBudget(t *testing.T) {
 	}
 }
 
+func TestResumeTaskEnforcesSerializedBudget(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Huge example", json.RawMessage(`{
+		"project":"example-project","plan":"example-project/`+strings.Repeat("p", 5000)+`.md",
+		"repository":"example-org/`+strings.Repeat("r", 3000)+`","scope":"s","acceptance":"a"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	deps := []string{}
+	for i := 0; i < 40; i++ {
+		deps = append(deps, fmt.Sprintf("%02d-%s", i, strings.Repeat("d", 400)))
+	}
+	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID, checkpointMeta(task.ID, 1, time.Now().UTC(), map[string]any{
+		"status": "blocked", "summary": strings.Repeat("é", 5000),
+		"next_action": strings.Repeat("next-é-", 1000), "current_step": strings.Repeat("step-", 1000),
+		"commit": strings.Repeat("c", 5000), "pr": "https://example.invalid/" + strings.Repeat("p", 5000),
+		"blocker":    map[string]any{"code": "review", "summary": strings.Repeat("blocker-", 1000)},
+		"depends_on": deps,
+	}))
+
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{
+		"id": task.ID, "max_chars": float64(200), "max_bytes": float64(2048),
+	})
+	raw := toolJSON(t, out)
+	if len(raw) > 2048 {
+		t.Fatalf("resume response = %d bytes, want <= 2048", len(raw))
+	}
+	if !json.Valid(raw) {
+		t.Fatal("resume response is not valid JSON")
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	if tr["overall_applied"] != true {
+		t.Errorf("overall_applied = %v, want true at 2048 bytes", tr["overall_applied"])
+	}
+	if tr["do_not_act_until_required_reads"] != true {
+		t.Errorf("do_not_act_until_required_reads = %v, want true", tr["do_not_act_until_required_reads"])
+	}
+	req, _ := tr["required_retrieval"].([]string)
+	if len(req) == 0 || len(req) > 8 {
+		t.Errorf("required_retrieval = %d entries, want 1..8", len(req))
+	}
+	for _, r := range req {
+		if len([]rune(r)) > 210 {
+			t.Errorf("retrieval hint too long: %d runes", len([]rune(r)))
+		}
+	}
+}
+
 func TestResumeTaskMissingCheckpointPreservesTaskConstraints(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	task, err := s.CreateTask(ctx, "Interrupted example", json.RawMessage(`{
 		"project":"example-project","repository":"example-org/example-repo",
-		"depends_on":["dep-a"],"scope":"Do not widen the API.","acceptance":"Tests pass.",
+		"depends_on":["dep-a"],"scope":"Do not widen the API.","custom_unknown_field":"keep me private",
 		"next_action":"recover from the last checkpoint"}`), "planner")
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -163,8 +209,27 @@ func TestResumeTaskMissingCheckpointPreservesTaskConstraints(t *testing.T) {
 		t.Errorf("dependencies = %v", deps)
 	}
 	cons, _ := taskOut["constraints"].(map[string]any)
-	if cons["scope"] == nil || cons["acceptance"] == nil {
-		t.Errorf("constraints = %+v", cons)
+	missing, _ := cons["missing"].([]string)
+	if len(missing) != 1 || missing[0] != "acceptance" {
+		t.Errorf("missing constraints = %v, want acceptance", missing)
+	}
+	unknown, _ := cons["unknown_keys"].([]string)
+	if len(unknown) != 1 || unknown[0] != "custom_unknown_field" {
+		t.Errorf("unknown keys = %v", unknown)
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	if tr["do_not_act_until_required_reads"] != true {
+		t.Error("do_not_act_until_required_reads must be true for incomplete constraints")
+	}
+	req, _ := tr["required_retrieval"].([]string)
+	found := false
+	for _, r := range req {
+		if strings.Contains(r, "get_task") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("required_retrieval = %v, want a get_task hint", req)
 	}
 }
 
@@ -181,6 +246,14 @@ func TestResumeTaskSelectionIgnoresNonCheckpointDocsAndPages(t *testing.T) {
 		[]byte("# not a checkpoint\n"), "text/markdown", "agent-a"); err != nil {
 		t.Fatalf("create note: %v", err)
 	}
+	// A checkpoint tagged for this task but declaring another task id must be
+	// reported as uncertain, not silently trusted.
+	other := "99999999-9999-4999-8999-999999999999"
+	raw, _ := json.Marshal(checkpointMeta(other, 9999, time.Now().UTC(), map[string]any{"status": "done"}))
+	if _, err := s.CreateDocument(ctx, "checkpoints/example-project/mismatch", "Mismatch", checkpointKind,
+		[]string{checkpointTag, "task:" + task.ID}, raw, []byte("# checkpoint\n"), "text/markdown", "agent-a"); err != nil {
+		t.Fatalf("create mismatched checkpoint: %v", err)
+	}
 	base := time.Now().UTC().Add(-time.Hour)
 	for i := 1; i <= 205; i++ {
 		createCheckpointDoc(t, s, fmt.Sprintf("checkpoints/example-project/%s-%03d", task.ID, i),
@@ -193,6 +266,13 @@ func TestResumeTaskSelectionIgnoresNonCheckpointDocsAndPages(t *testing.T) {
 	cp, _ := out["checkpoint"].(map[string]any)
 	if cp["seq"] != 205 {
 		t.Errorf("latest seq = %v, want 205", cp["seq"])
+	}
+	if cp["fresh"] != false || cp["fresh_uncertain"] != true {
+		t.Errorf("checkpoint freshness = %v/%v, want false/true under uncertain selection", cp["fresh"], cp["fresh_uncertain"])
+	}
+	sel, _ := out["selection"].(map[string]any)
+	if sel["mismatched_task_id"] != 1 || sel["uncertain"] != true {
+		t.Errorf("selection = %+v", sel)
 	}
 	limits, _ := out["limits"].(map[string]any)
 	if limits["checkpoint_documents_scanned"] != 205 || limits["checkpoint_documents_truncated"] != false {
@@ -213,7 +293,7 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 	}
 	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID, checkpointMeta(task.ID, 1, time.Now().UTC(), nil))
 
-	first := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true, "event_limit": float64(2)})
+	first := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "event_limit": float64(2)})
 	changes := first["changes"].(map[string]any)
 	cursor := changes["next_cursor"].(string)
 
@@ -224,9 +304,10 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID+"-next", checkpointMeta(task.ID, 2, time.Now().UTC().Add(time.Second), nil))
 
 	seen := map[int64]bool{}
+	sawPlan := false
 	cur := cursor
-	for page := 0; page < 4; page++ {
-		out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true, "event_limit": float64(1), "since": cur})
+	for page := 0; page < 6; page++ {
+		out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "event_limit": float64(1), "since": cur})
 		ch := out["changes"].(map[string]any)
 		events, _ := ch["events"].([]map[string]any)
 		for _, e := range events {
@@ -235,6 +316,9 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 				t.Fatalf("event %d repeated across cursor pages", id)
 			}
 			seen[id] = true
+			if slug, _ := e["slug"].(string); slug == "example-project/plan.md" {
+				sawPlan = true
+			}
 		}
 		next, _ := ch["next_cursor"].(string)
 		if next == cur {
@@ -245,13 +329,67 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 	if len(seen) < 2 {
 		t.Fatalf("saw %d distinct events, want at least the plan change and the new checkpoint", len(seen))
 	}
+	if !sawPlan {
+		t.Error("plan change was not matched without include_plan")
+	}
+
+	withPlan := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true})
+	fetched, _ := withPlan["plans"].(map[string]any)["fetched"].(map[string]any)
+	if fetched["content"] != "v2 plan with a change" {
+		t.Errorf("fetched plan content = %v", fetched["content"])
+	}
+}
+
+func TestResumeTaskBudgetDropKeepsCursorRecoverable(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Recoverable cursor", json.RawMessage(`{"project":"example-project"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID, checkpointMeta(task.ID, 1, time.Now().UTC(), nil))
+	first := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID})
+	since := first["changes"].(map[string]any)["next_cursor"].(string)
+	for i := 2; i <= 8; i++ {
+		createCheckpointDoc(t, s, fmt.Sprintf("checkpoints/example-project/%s-%03d", task.ID, i), checkpointMeta(task.ID, i, time.Now().UTC(), map[string]any{
+			"summary": strings.Repeat("é", 4000), "depends_on": []string{strings.Repeat("d", 4000)},
+		}))
+	}
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{
+		"id": task.ID, "since": since, "max_chars": float64(200), "max_bytes": float64(2048), "event_limit": float64(50),
+	})
+	raw := toolJSON(t, out)
+	if len(raw) > 2048 {
+		t.Fatalf("resume response = %d bytes, want <= 2048", len(raw))
+	}
+	ch := out["changes"].(map[string]any)
+	tr, _ := out["truncation"].(map[string]any)
+	if tr["overall_applied"] == true {
+		rec, _ := ch["recovery"].(map[string]any)
+		if rec == nil {
+			t.Fatalf("events dropped without recovery: %+v", ch)
+		}
+		if rec["since"] != ch["next_cursor"] {
+			t.Errorf("recovery since = %v, next_cursor = %v", rec["since"], ch["next_cursor"])
+		}
+		if rec["tool"] != "list_changes" {
+			t.Errorf("recovery tool = %v", rec["tool"])
+		}
+	}
+	if _, ok := ch["scanned"]; !ok {
+		t.Error("changes.scanned missing")
+	}
+	if _, ok := ch["has_more"]; !ok {
+		t.Error("changes.has_more missing")
+	}
 }
 
 func TestResumeTaskMeasurement(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
+	planSlug := "example-project/plan.md"
 	task, err := s.CreateTask(ctx, "Measure resume", json.RawMessage(`{
-		"project":"example-project","plan":"example-project/plan.md",
+		"project":"example-project","plan":"`+planSlug+`",
 		"repository":"example-org/example-repo","depends_on":["dep-a"],
 		"scope":"Keep the JSON contract stable.","acceptance":"Synthetic tests pass.",
 		"next_action":"continue"}`), "planner")
@@ -261,7 +399,7 @@ func TestResumeTaskMeasurement(t *testing.T) {
 	if _, err := s.ClaimNextTask(ctx, "agent-a", time.Hour); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	if _, err := s.CreateDocument(ctx, "example-project/plan.md", "Plan", "note", nil, nil,
+	if _, err := s.CreateDocument(ctx, planSlug, "Plan", "note", nil, nil,
 		[]byte(strings.Repeat("plan line\n", 400)), "text/markdown", "planner"); err != nil {
 		t.Fatalf("create plan: %v", err)
 	}
@@ -277,69 +415,92 @@ func TestResumeTaskMeasurement(t *testing.T) {
 	}))
 	srv := resumeTestServer(s)
 
-	// Baseline: the actual MCP responses an agent needs to reconstruct the
-	// same context: task, checkpoint list, latest checkpoint content, plan.
-	baseline := []any{}
-	getTask, err := mcpTools["get_task"].fn(ctx, srv, "", targs{"id": task.ID})
-	if err != nil {
-		t.Fatalf("baseline get_task: %v", err)
-	}
-	baseline = append(baseline, getTask)
-	listDocs, err := mcpTools["list_docs"].fn(ctx, srv, "", targs{"tag": "task:" + task.ID, "view": "full", "limit": float64(200)})
-	if err != nil {
-		t.Fatalf("baseline list_docs: %v", err)
-	}
-	baseline = append(baseline, listDocs)
-	list := listDocs.(map[string]any)
-	docs := list["documents"].([]Document)
-	getCP, err := mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": docs[0].Slug, "include_content": true})
-	if err != nil {
-		t.Fatalf("baseline get_doc checkpoint: %v", err)
-	}
-	baseline = append(baseline, getCP)
-	getPlan, err := mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": "example-project/plan.md", "include_content": true})
-	if err != nil {
-		t.Fatalf("baseline get_doc plan: %v", err)
-	}
-	baseline = append(baseline, getPlan)
+	// Baseline: the actual MCP responses an agent needs to reconstruct the same
+	// context: task, checkpoint list, latest checkpoint content, plan content.
+	baselineCalls := 0
 	baselineBytes := 0
-	for _, b := range baseline {
-		baselineBytes += len(toolJSON(t, b))
-	}
-
-	compact := resumeCall(t, ctx, srv, targs{"id": task.ID})
-	compactBytes := len(toolJSON(t, compact))
-	withPlan := resumeCall(t, ctx, srv, targs{"id": task.ID, "include_plan": true})
-	withPlanBytes := len(toolJSON(t, withPlan))
-
-	// Worst case: a budgeted response is truncated and the caller must fetch
-	// the full checkpoint and plan to recover every constraint.
-	budgeted := resumeCall(t, ctx, srv, targs{"id": task.ID, "max_chars": float64(200), "max_bytes": float64(4096), "include_plan": true})
-	followUps := 0
-	followBytes := len(toolJSON(t, budgeted))
-	if tr, _ := budgeted["truncation"].(map[string]any); tr["overall_applied"] == true {
-		cpDoc, err := mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": docs[0].Slug, "include_content": true})
+	addBaseline := func(out any, err error) {
 		if err != nil {
-			t.Fatalf("follow-up get_doc checkpoint: %v", err)
+			t.Fatalf("baseline call: %v", err)
 		}
-		planDoc, err := mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": "example-project/plan.md", "include_content": true})
-		if err != nil {
-			t.Fatalf("follow-up get_doc plan: %v", err)
+		baselineCalls++
+		baselineBytes += len(toolJSON(t, out))
+	}
+	out, err := mcpTools["get_task"].fn(ctx, srv, "", targs{"id": task.ID})
+	addBaseline(out, err)
+	out, err = mcpTools["list_docs"].fn(ctx, srv, "", targs{"tag": "task:" + task.ID, "view": "full", "limit": float64(200)})
+	addBaseline(out, err)
+	docs := out.(map[string]any)["documents"].([]Document)
+	out, err = mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": docs[0].Slug, "include_content": true})
+	addBaseline(out, err)
+	out, err = mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": planSlug, "include_content": true})
+	addBaseline(out, err)
+
+	// Count every follow-up the compact response says is required.
+	measureFollowUps := func(resp map[string]any) (calls, bytes int) {
+		tr, _ := resp["truncation"].(map[string]any)
+		req, _ := tr["required_retrieval"].([]string)
+		seen := map[string]bool{}
+		ch, _ := resp["changes"].(map[string]any)
+		for _, hint := range req {
+			category := ""
+			switch {
+			case strings.Contains(hint, "get_task"):
+				category = "get_task"
+			case strings.Contains(hint, "list_changes"):
+				category = "list_changes"
+			case strings.Contains(hint, "plan"):
+				category = "plan"
+			case strings.Contains(hint, "get_doc"):
+				category = "checkpoint"
+			default:
+				continue
+			}
+			if seen[category] {
+				continue
+			}
+			seen[category] = true
+			var o any
+			var e error
+			switch category {
+			case "get_task":
+				o, e = mcpTools["get_task"].fn(ctx, srv, "", targs{"id": task.ID})
+			case "plan":
+				o, e = mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": planSlug, "include_content": true})
+			case "checkpoint":
+				o, e = mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": docs[0].Slug, "include_content": true})
+			case "list_changes":
+				o, e = mcpTools["list_changes"].fn(ctx, srv, "", targs{"since": ch["since"], "limit": float64(100)})
+			}
+			if e != nil {
+				t.Fatalf("required follow-up %s: %v", category, e)
+			}
+			calls++
+			bytes += len(toolJSON(t, o))
 		}
-		followBytes += len(toolJSON(t, cpDoc)) + len(toolJSON(t, planDoc))
-		followUps = 2
+		return calls, bytes
 	}
 
-	t.Logf("resume measurement: baseline=%d bytes (4 calls); compact=%d bytes (1 call, %.1f%%); with_plan=%d bytes (1 call, %.1f%%); budgeted=%d bytes + %d follow-up calls = %d bytes (est tokens: compact=%d baseline=%d)",
-		baselineBytes, compactBytes, 100*float64(compactBytes)/float64(baselineBytes),
-		withPlanBytes, 100*float64(withPlanBytes)/float64(baselineBytes),
-		len(toolJSON(t, budgeted)), followUps, followBytes, compactBytes/4, baselineBytes/4)
+	refOnly := resumeCall(t, ctx, srv, targs{"id": task.ID})
+	refCalls, refFollowBytes := measureFollowUps(refOnly)
+	refBytes := len(toolJSON(t, refOnly)) + refFollowBytes
 
-	if compactBytes >= baselineBytes {
-		t.Errorf("compact resume = %d bytes, baseline = %d; compact must be smaller", compactBytes, baselineBytes)
+	full := resumeCall(t, ctx, srv, targs{"id": task.ID, "include_plan": true})
+	fullCalls, fullFollowBytes := measureFollowUps(full)
+	fullBytes := len(toolJSON(t, full)) + fullFollowBytes
+
+	budgeted := resumeCall(t, ctx, srv, targs{"id": task.ID, "include_plan": true, "max_chars": float64(200), "max_bytes": float64(2048)})
+	budgetCalls, budgetFollowBytes := measureFollowUps(budgeted)
+	budgetBytes := len(toolJSON(t, budgeted)) + budgetFollowBytes
+
+	t.Logf("resume measurement: baseline=%d bytes (%d calls); ref_only=%d bytes (%d calls); full_equivalent=%d bytes (%d calls); budgeted_equivalent=%d bytes (%d calls)",
+		baselineBytes, baselineCalls, refBytes, 1+refCalls, fullBytes, 1+fullCalls, budgetBytes, 1+budgetCalls)
+
+	if refBytes >= baselineBytes {
+		t.Errorf("ref-only equivalent = %d bytes, baseline = %d; must be smaller", refBytes, baselineBytes)
 	}
-	if withPlanBytes >= baselineBytes {
-		t.Errorf("resume with plan = %d bytes, baseline = %d; must be smaller", withPlanBytes, baselineBytes)
+	if fullBytes >= baselineBytes {
+		t.Errorf("full equivalent = %d bytes, baseline = %d; must be smaller", fullBytes, baselineBytes)
 	}
 }
 
