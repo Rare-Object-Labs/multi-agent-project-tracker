@@ -102,8 +102,9 @@ func TestResumeTaskCompactContextAndBudget(t *testing.T) {
 	if taskOut["repository"] != "example-org/example-repo" {
 		t.Errorf("repository = %v", taskOut["repository"])
 	}
-	if got, _ := taskOut["dependencies_dropped"].(int); got != 5 {
-		t.Errorf("dependencies_dropped = %v, want 5", taskOut["dependencies_dropped"])
+	// 25 checkpoint dependencies plus the two in the task payload; 20 kept.
+	if got, _ := taskOut["dependencies_dropped"].(int); got != 7 {
+		t.Errorf("dependencies_dropped = %v, want 7", taskOut["dependencies_dropped"])
 	}
 	cons, _ := taskOut["constraints"].(map[string]any)
 	if cons["scope"] == nil || cons["acceptance"] == nil {
