@@ -150,11 +150,29 @@ async function show({ directory = process.cwd(), env = process.env } = {}) {
   return doc;
 }
 
+export async function resume({ directory = process.cwd(), env = process.env, flags = {} } = {}) {
+  const config = loadConfig(directory, env);
+  if (!config) throw new Error("continuity is not enabled here: create .opencode/continuity.json");
+  const client = new McpClient({
+    url: mcpUrl(config.tracker_url),
+    token: readToken(config.token_file),
+    actor: resolveActor({ env, config }),
+    workspace: config.workspace,
+  });
+  const args = { id: config.task_id };
+  if (flags.since !== undefined) args.since = flags.since;
+  if (flags["max-chars"] !== undefined) args.max_chars = Number(flags["max-chars"]);
+  if (flags["event-limit"] !== undefined) args.event_limit = Number(flags["event-limit"]);
+  if (flags["include-plan"] !== undefined) args.include_plan = flags["include-plan"] !== "false";
+  return client.call("resume_task", args);
+}
+
 function usage() {
   return [
-    "usage: continuity <start|checkpoint|stop|show> [--status ...] [--next ...]",
+    "usage: continuity <start|checkpoint|stop|show|resume> [--status ...] [--next ...]",
     "       [--evidence ...] [--test ...] [--milestone ...] [--note ...] [--blocker ...] [--actor ...]",
     "       [--summary ...] [--current-step ...] [--next-actor ...]",
+    "       resume: [--include-plan] [--since <cursor>] [--max-chars N] [--event-limit N]",
   ].join("\n");
 }
 
@@ -168,6 +186,10 @@ async function main() {
   if (command === "show") {
     const doc = await show({});
     console.log(doc?.content ?? JSON.stringify(doc, null, 2));
+    return;
+  }
+  if (command === "resume") {
+    console.log(JSON.stringify(await resume({ flags })));
     return;
   }
   if (!["start", "checkpoint", "stop"].includes(command)) {

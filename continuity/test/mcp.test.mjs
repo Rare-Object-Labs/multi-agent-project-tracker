@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { McpClient, expandHome, mcpUrl, readToken } from "../lib/mcp.mjs";
-import { writeCheckpoint } from "../bin/continuity.mjs";
+import { resume, writeCheckpoint } from "../bin/continuity.mjs";
 
 test("expands only a leading home reference", () => {
   assert.equal(expandHome("~/a/b", "/home/me"), path.join("/home/me", "a/b"));
@@ -115,4 +115,37 @@ test("surfaces tool errors without hiding the message", async (t) => {
   const { port } = server.address();
   const client = new McpClient({ url: `http://127.0.0.1:${port}/mcp`, token: "t", actor: "a" });
   await assert.rejects(() => client.call("get_doc", { id: "missing" }), /not found/);
+});
+
+test("resume asks for compact task context in the project workspace", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "continuity-resume-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const tokenFile = path.join(directory, "token");
+  fs.writeFileSync(tokenFile, "test-token");
+  let seen;
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { id, params } = JSON.parse(body);
+    seen = { name: params.name, args: params.arguments };
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      result: { content: [{ type: "text", text: JSON.stringify({ schema: "tracker.resume/v1", task: { id: "t-1" } }) }] },
+    }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  fs.mkdirSync(path.join(directory, ".opencode"));
+  fs.writeFileSync(path.join(directory, ".opencode", "continuity.json"), JSON.stringify({
+    project: "demo", task_id: "t-1", workspace: "work",
+    tracker_url: "http://127.0.0.1:" + port, token_file: tokenFile,
+  }));
+
+  const out = await resume({ directory, flags: { since: "ws:hash:1:2", "max-chars": "500", "include-plan": "true" } });
+  assert.equal(out.schema, "tracker.resume/v1");
+  assert.equal(seen.name, "resume_task");
+  assert.deepEqual(seen.args, { id: "t-1", since: "ws:hash:1:2", max_chars: 500, include_plan: true, workspace: "work" });
 });

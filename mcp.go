@@ -262,7 +262,7 @@ var mcpToolOrder = []string{
 	"list_docs", "get_doc", "get_raw", "create_doc", "update_doc", "lock_status",
 	"retag_doc", "soft_delete_doc", "restore_doc", "hard_delete_doc", "list_tags",
 	"list_folios", "create_folio", "get_folio", "get_folio_file", "add_folio_file",
-	"list_tasks", "get_task", "enqueue_task", "claim_task", "complete_task",
+	"list_tasks", "get_task", "resume_task", "enqueue_task", "claim_task", "complete_task",
 	"list_actors", "actor_activity",
 	"list_workspaces", "create_workspace",
 	"list_changes",
@@ -322,6 +322,100 @@ func docList(view, key string, docs []Document, total, limit, offset int) map[st
 	}
 	resp["count"], resp["total"], resp["limit"], resp["offset"] = len(docs), total, docPageLimit(limit), offset
 	return resp
+}
+
+// --- compact resume context -------------------------------------------------
+
+// resumeTruncation records every field shortened for a resume response, so a
+// caller can tell absent data from elided data.
+type resumeTruncation struct {
+	limit  int
+	fields []map[string]any
+}
+
+func (r *resumeTruncation) text(field, value string) string {
+	if value == "" || r.limit <= 0 {
+		return value
+	}
+	runes := []rune(value)
+	if len(runes) <= r.limit {
+		return value
+	}
+	r.fields = append(r.fields, map[string]any{
+		"field": field, "original_chars": len(runes), "kept_chars": r.limit,
+	})
+	return string(runes[:r.limit]) + "... [truncated]"
+}
+
+func (r *resumeTruncation) report() map[string]any {
+	return map[string]any{"applied": len(r.fields) > 0, "limit_chars": r.limit, "fields": r.fields}
+}
+
+func taskPayloadField(task *Task, key string) string {
+	return asString(lookup(decodeObject(task.Payload), key))
+}
+
+func resumePlanRefs(task *Task, cp *Checkpoint) []map[string]any {
+	seen := map[string]bool{}
+	out := []map[string]any{}
+	add := func(ref, source string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || seen[ref] {
+			return
+		}
+		seen[ref] = true
+		out = append(out, map[string]any{"ref": ref, "source": source})
+	}
+	add(taskPayloadField(task, "plan"), "task")
+	if cp != nil {
+		add(cp.Plan, "checkpoint")
+	}
+	return out
+}
+
+func compactEvidence(items []DashboardEvidence, limit int, tr *resumeTruncation) ([]map[string]any, int) {
+	out := []map[string]any{}
+	for i, e := range items {
+		if i >= limit {
+			return out, len(items) - limit
+		}
+		m := map[string]any{"kind": e.Kind}
+		if e.Ref != "" {
+			m["ref"] = e.Ref
+		}
+		if e.Summary != "" {
+			m["summary"] = tr.text(fmt.Sprintf("checkpoint.evidence[%d].summary", i), e.Summary)
+		}
+		out = append(out, m)
+	}
+	return out, 0
+}
+
+func taskSummaryViews(tasks []Task) []map[string]any {
+	out := make([]map[string]any, 0, len(tasks))
+	for _, t := range tasks {
+		m := map[string]any{
+			"id": t.ID, "title": t.Title, "status": t.Status,
+			"claimed_by": t.ClaimedBy, "attempts": t.Attempts,
+			"created_at": t.CreatedAt, "updated_at": t.UpdatedAt,
+		}
+		payload := decodeObject(t.Payload)
+		for _, k := range []string{"project", "plan", "next_action"} {
+			if v := asString(lookup(payload, k)); v != "" {
+				m[k] = v
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func taskTableView(tasks []Task) map[string]any {
+	rows := make([][]any, len(tasks))
+	for i, t := range tasks {
+		rows[i] = []any{t.ID, t.Title, t.Status, t.ClaimedBy, t.Attempts, age(t.UpdatedAt)}
+	}
+	return map[string]any{"cols": []string{"id", "title", "status", "claimed_by", "attempts", "updated"}, "rows": rows}
 }
 
 func (s *Server) docWithExtras(ctx context.Context, doc *Document, includeContent bool) (map[string]any, error) {
@@ -739,8 +833,8 @@ var mcpTools = map[string]mcpTool{
 		},
 	},
 	"list_tasks": {
-		desc:   "List tasks in the shared work queue, optionally filtered by status (open|claimed|done|failed).",
-		schema: obj(nil, map[string]any{"status": pStr, "limit": pInt, "offset": pInt}),
+		desc:   "List tasks in the shared work queue, optionally filtered by status (open|claimed|done|failed). view=summary returns compact task objects; view=table returns {cols,rows}; default view=full keeps complete task rows.",
+		schema: obj(nil, map[string]any{"status": pStr, "limit": pInt, "offset": pInt, "view": pView}),
 		fn: func(ctx context.Context, s *Server, _ string, a targs) (any, error) {
 			status := a.str("status")
 			switch status {
@@ -753,7 +847,16 @@ var mcpTools = map[string]mcpTool{
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"tasks": tasks, "count": len(tasks), "total": total, "limit": limit, "offset": offset}, nil
+			resp := map[string]any{"count": len(tasks), "total": total, "limit": limit, "offset": offset}
+			switch view := a.str("view"); view {
+			case "summary":
+				resp["tasks"], resp["view"] = taskSummaryViews(tasks), "summary"
+			case "table":
+				resp["table"], resp["view"] = taskTableView(tasks), "table"
+			default:
+				resp["tasks"], resp["view"] = tasks, "full"
+			}
+			return resp, nil
 		},
 	},
 	"get_task": {
@@ -765,6 +868,224 @@ var mcpTools = map[string]mcpTool{
 				return nil, err
 			}
 			return map[string]any{"task": task}, nil
+		},
+	},
+	"resume_task": {
+		desc:   `Compact resume context for one task: task state, latest checkpoint, approved plan references, Git refs, verification, blockers, next action, explicit freshness/truncation indicators, and an incremental change cursor. Plan content is fetched only with include_plan; use get_doc for full documents.`,
+		schema: obj([]string{"id"}, map[string]any{"id": pStr, "since": pStr, "include_plan": pBool, "max_chars": pInt, "event_limit": pInt}),
+		fn: func(ctx context.Context, s *Server, _ string, a targs) (any, error) {
+			id := strings.TrimSpace(a.str("id"))
+			if id == "" {
+				return nil, errors.New("id is required")
+			}
+			task, err := s.store.GetTask(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			maxChars := a.num("max_chars", 2000)
+			if maxChars < 200 {
+				maxChars = 200
+			}
+			if maxChars > 100000 {
+				maxChars = 100000
+			}
+			tr := &resumeTruncation{limit: maxChars}
+			now := time.Now().UTC()
+			staleAfter := s.checkpointStaleAfter()
+
+			docs, total, err := s.store.ListDocuments(ctx, "", "", "task:"+id, "", "exclude", 200, 0)
+			if err != nil {
+				return nil, err
+			}
+			var latest *Checkpoint
+			for i := range docs {
+				d := &docs[i]
+				var content string
+				if asString(lookup(decodeObject(d.Metadata), "schema")) != checkpointSchemaV1 && d.SizeBytes <= maxInlineContent {
+					if c, cerr := s.readContent(ctx, d); cerr == nil {
+						content = c
+					}
+				}
+				cp := parseCheckpointDocument(d, content)
+				if latest == nil || checkpointNewer(cp, latest) {
+					latest = cp
+				}
+			}
+
+			claimTTL := s.cfg.TaskClaimTTL
+			if claimTTL <= 0 {
+				claimTTL = time.Hour
+			}
+			view := buildTaskView(*task, latest, len(docs), now, claimTTL, staleAfter)
+			taskOut := map[string]any{
+				"id": view.ID, "title": view.Title,
+				"native_status": view.NativeStatus, "status": view.Status,
+				"status_reason": view.StatusReason, "status_source": view.StatusSource,
+				"project": view.Project, "claimed_by": view.ClaimedBy,
+				"claimed_at": view.ClaimedAt, "claim_expires_at": view.ClaimExpiresAt,
+				"claim_expired": view.ClaimExpired, "attempts": view.Attempts,
+				"created_at": view.CreatedAt, "updated_at": view.UpdatedAt,
+			}
+
+			cpOut := map[string]any{
+				"present":             latest != nil,
+				"fresh":               checkpointFresh(latest, now, staleAfter),
+				"stale_after_seconds": int(staleAfter.Seconds()),
+			}
+			ageSeconds := int64(-1)
+			evidenceDropped, testsDropped := 0, 0
+			if latest != nil {
+				if !latest.At.IsZero() {
+					ageSeconds = int64(now.Sub(latest.At).Seconds())
+				}
+				verification, dropped := compactEvidence(latest.Evidence, 20, tr)
+				evidenceDropped = dropped
+				tests, dropped := compactEvidence(latest.Tests, 20, tr)
+				testsDropped = dropped
+				cpOut["doc_id"] = latest.DocID
+				cpOut["doc_slug"] = latest.DocSlug
+				cpOut["doc_version"] = latest.DocVersion
+				cpOut["schema"] = latest.Schema
+				cpOut["seq"] = latest.Seq
+				cpOut["status"] = latest.Status
+				cpOut["checkpoint_at"] = latest.At
+				cpOut["age_seconds"] = ageSeconds
+				cpOut["actor"] = latest.Actor
+				cpOut["session"] = latest.Session
+				cpOut["next_actor"] = latest.NextActor
+				cpOut["next_action"] = tr.text("checkpoint.next_action", latest.NextAction)
+				cpOut["current_step"] = tr.text("checkpoint.current_step", latest.CurrentStep)
+				cpOut["summary"] = tr.text("checkpoint.summary", latest.Summary)
+				cpOut["blocker"] = latest.Blocker
+				cpOut["resolution"] = latest.Resolution
+				cpOut["superseded_by"] = latest.SupersededBy
+				cpOut["legacy"] = latest.Legacy
+				if len(latest.ParseWarnings) > 10 {
+					cpOut["parse_warnings"] = latest.ParseWarnings[:10]
+					cpOut["parse_warnings_dropped"] = len(latest.ParseWarnings) - 10
+				} else {
+					cpOut["parse_warnings"] = latest.ParseWarnings
+				}
+				cpOut["verification"] = verification
+				cpOut["tests"] = tests
+				cpOut["git"] = map[string]any{
+					"repo": latest.Repo, "branch": latest.Branch, "commit": latest.Commit,
+					"pr": latest.PR, "milestone": latest.Milestone, "depends_on": latest.DependsOn,
+				}
+			}
+
+			plans := resumePlanRefs(task, latest)
+			planOut := map[string]any{"refs": plans}
+			if a.boolean("include_plan") {
+				if len(plans) == 0 {
+					planOut["found"] = false
+					planOut["reason"] = "no plan reference"
+				} else if ref, ok := plans[0]["ref"].(string); ok {
+					planOut["ref"] = ref
+					doc, derr := s.store.GetDocument(ctx, ref)
+					if derr != nil {
+						planOut["found"] = false
+						planOut["error"] = "plan not found"
+					} else {
+						planOut["found"] = true
+						planOut["doc_id"] = doc.ID
+						planOut["slug"] = doc.Slug
+						planOut["version"] = doc.Version
+						planOut["size_bytes"] = doc.SizeBytes
+						content, cerr := s.readContent(ctx, doc)
+						if cerr != nil {
+							planOut["content_omitted"] = cerr.Error()
+						} else {
+							planOut["content_chars"] = len([]rune(content))
+							planOut["content"] = tr.text("plan.content", content)
+						}
+					}
+				}
+			}
+
+			eventLimit := a.num("event_limit", 50)
+			if eventLimit < 1 {
+				eventLimit = 1
+			}
+			if eventLimit > 200 {
+				eventLimit = 200
+			}
+			changeEvents := []map[string]any{}
+			docIDs := make(map[string]bool, len(docs))
+			for _, d := range docs {
+				docIDs[d.ID] = true
+			}
+			reqWS := requestWorkspace(ctx).name
+			if reqWS == "" {
+				reqWS = "default"
+			}
+			nextCursor := fmt.Sprintf("%s:%s:0:0", reqWS, kindsHash(nil))
+			if since := a.str("since"); since != "" {
+				events, next, err := s.store.ListEvents(ctx, since, nil, eventLimit)
+				if err != nil {
+					return nil, err
+				}
+				nextCursor = next
+				for _, e := range events {
+					matchesTask := e.TaskID != nil && *e.TaskID == id
+					matchesDoc := e.DocID != nil && docIDs[*e.DocID]
+					matchesSlug := e.Slug != nil && strings.HasSuffix(*e.Slug, "/"+id)
+					if !matchesTask && !matchesDoc && !matchesSlug {
+						continue
+					}
+					changeEvents = append(changeEvents, map[string]any{
+						"id": e.ID, "ts": e.TS, "kind": e.Kind, "actor": e.Actor,
+						"slug": e.Slug, "doc_id": e.DocID, "version": e.Version,
+					})
+				}
+			} else {
+				events, err := s.store.taskEvents(ctx, id, eventLimit)
+				if err != nil {
+					return nil, err
+				}
+				for i, e := range events {
+					if i == 0 {
+						nextCursor = eventCursor(e, nil)
+					}
+					changeEvents = append(changeEvents, map[string]any{
+						"id": e.ID, "ts": e.TS, "kind": e.Kind, "actor": e.Actor,
+						"slug": e.Slug, "doc_id": e.DocID, "version": e.Version,
+					})
+				}
+			}
+
+			return map[string]any{
+				"schema":           "tracker.resume/v1",
+				"generated_at":     now,
+				"workspace":        requestWorkspace(ctx).name,
+				"task":             taskOut,
+				"checkpoint":       cpOut,
+				"checkpoint_count": len(docs),
+				"plans":            planOut,
+				"changes": map[string]any{
+					"cursor_scope": "workspace", "since": a.str("since"),
+					"next_cursor": nextCursor, "count": len(changeEvents),
+					"events": changeEvents,
+				},
+				"freshness": map[string]any{
+					"generated_at":           now,
+					"checkpoint_age_seconds": ageSeconds,
+					"stale_after_seconds":    int(staleAfter.Seconds()),
+					"checkpoint_fresh":       checkpointFresh(latest, now, staleAfter),
+					"claim_expired":          view.ClaimExpired,
+				},
+				"limits": map[string]any{
+					"max_chars":                      maxChars,
+					"checkpoint_documents_scanned":   len(docs),
+					"checkpoint_documents_total":     total,
+					"checkpoint_documents_truncated": total > len(docs),
+					"checkpoint_page_limit":          200,
+					"event_limit":                    eventLimit,
+					"evidence_dropped":               evidenceDropped,
+					"tests_dropped":                  testsDropped,
+				},
+				"truncation": tr.report(),
+			}, nil
 		},
 	},
 	"enqueue_task": {
