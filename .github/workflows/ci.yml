@@ -52,7 +52,7 @@ jobs:
       - name: resume context budget (measured)
         env:
           TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/tracker_test?sslmode=disable
-        run: go test -race -run '^TestResumeTaskCompactContextAndBudget$' -v .
+        run: go test -race -run '^(TestResumeTaskCompactContextAndBudget|TestResumeTaskMeasurement)$' -v .
 
   continuity:
     runs-on: ubuntu-latest

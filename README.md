@@ -265,9 +265,3 @@ capability independent of workspace, and an unconfined token can fetch a known
 hash. Workspace-confined tokens cannot fetch a bare hash without a signature.
 Treat blob URLs and hashes as sensitive. Details, limitations and private
 vulnerability reporting are in [`SECURITY.md`](SECURITY.md).
-
-## Upstream and license
-
-This project is a fork of [tracker](https://github.com/chicagobuss/tracker) by
-[Joshua Buss](https://chicagobuss.dev), used under the MIT license - see
-[LICENSE](LICENSE).
