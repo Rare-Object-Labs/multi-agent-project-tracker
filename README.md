@@ -265,17 +265,3 @@ capability independent of workspace, and an unconfined token can fetch a known
 hash. Workspace-confined tokens cannot fetch a bare hash without a signature.
 Treat blob URLs and hashes as sensitive. Details, limitations and private
 vulnerability reporting are in [`SECURITY.md`](SECURITY.md).
-
-## Contributing
-
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). In short: build from source, run the Go
-and continuity tests, use fictional data in fixtures, and never commit secrets.
-
-## License and upstream
-
-MIT. See [`LICENSE`](LICENSE) and the vendored web-asset notices in
-[`web/static/NOTICES.md`](web/static/NOTICES.md).
-
-Upstream project: [chicagobuss/tracker](https://github.com/chicagobuss/tracker)
-by [Joshua Buss](https://chicagobuss.dev). This fork keeps the MIT license and
-upstream attribution; the technical service name remains `tracker`.
