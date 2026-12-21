@@ -47,6 +47,13 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/tracker_test?sslmode=disable
         run: go test -race ./...
 
+      # Emit the compact-vs-baseline resume measurement into the log. The full
+      # suite above already runs this test; -v is only so the numbers are visible.
+      - name: resume context budget (measured)
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/tracker_test?sslmode=disable
+        run: go test -race -run '^TestResumeTaskCompactContextAndBudget$' -v .
+
   continuity:
     runs-on: ubuntu-latest
     steps:
