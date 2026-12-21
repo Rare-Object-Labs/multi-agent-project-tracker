@@ -180,6 +180,14 @@ func TestResumeTaskEnforcesSerializedBudget(t *testing.T) {
 			t.Errorf("retrieval hint too long: %d runes", len([]rune(r)))
 		}
 	}
+	ch, _ := out["changes"].(map[string]any)
+	if ch["replay_cursor"] == nil {
+		t.Error("replay_cursor missing from the bounded response")
+	}
+	rec, _ := ch["recovery"].(map[string]any)
+	if rec == nil || rec["since"] != ch["next_cursor"] {
+		t.Errorf("recovery = %+v, next_cursor = %v", rec, ch["next_cursor"])
+	}
 }
 
 func TestResumeTaskMissingCheckpointPreservesTaskConstraints(t *testing.T) {
@@ -287,7 +295,7 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	plan, err := s.CreateDocument(ctx, "example-project/plan.md", "Plan", "note", nil, nil, []byte("v1 plan"), "text/markdown", "planner")
+	plan, err := s.CreateDocument(ctx, "example-project/plan.md", "Plan", "note", nil, nil, []byte(strings.Repeat("v1-plan-", 2000)), "text/markdown", "planner")
 	if err != nil {
 		t.Fatalf("create plan: %v", err)
 	}
@@ -298,7 +306,7 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 	cursor := changes["next_cursor"].(string)
 
 	tok := leaseFor(t, s, plan.ID, "tester", time.Minute)
-	if _, err := s.WriteContent(ctx, plan.ID, "tester", tok, plan.Version, "text/markdown", []byte("v2 plan with a change")); err != nil {
+	if _, err := s.WriteContent(ctx, plan.ID, "tester", tok, plan.Version, "text/markdown", []byte(strings.Repeat("v2-plan-change-", 2000))); err != nil {
 		t.Fatalf("update plan: %v", err)
 	}
 	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID+"-next", checkpointMeta(task.ID, 2, time.Now().UTC().Add(time.Second), nil))
@@ -333,10 +341,21 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 		t.Error("plan change was not matched without include_plan")
 	}
 
-	withPlan := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true})
+	withPlan := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true, "max_chars": float64(200)})
 	fetched, _ := withPlan["plans"].(map[string]any)["fetched"].(map[string]any)
-	if fetched["content"] != "v2 plan with a change" {
-		t.Errorf("fetched plan content = %v", fetched["content"])
+	if fetched["content_truncated"] != true {
+		t.Errorf("fetched plan content_truncated = %v, want true", fetched["content_truncated"])
+	}
+	planID, _ := fetched["doc_id"].(string)
+	req, _ := withPlan["truncation"].(map[string]any)["required_retrieval"].([]string)
+	foundPlan := false
+	for _, r := range req {
+		if strings.Contains(r, planID) {
+			foundPlan = true
+		}
+	}
+	if !foundPlan {
+		t.Errorf("required_retrieval = %v, want the plan doc id %s", req, planID)
 	}
 }
 
@@ -355,7 +374,19 @@ func TestResumeTaskBudgetDropKeepsCursorRecoverable(t *testing.T) {
 			"summary": strings.Repeat("é", 4000), "depends_on": []string{strings.Repeat("d", 4000)},
 		}))
 	}
-	out := resumeCall(t, ctx, resumeTestServer(s), targs{
+	srv := resumeTestServer(s)
+	unbudgeted := resumeCall(t, ctx, srv, targs{"id": task.ID, "since": since, "event_limit": float64(50)})
+	unbudgetedEvents := unbudgeted["changes"].(map[string]any)["events"].([]map[string]any)
+	delivered := []int64{}
+	for _, e := range unbudgetedEvents {
+		evID, _ := e["id"].(int64)
+		delivered = append(delivered, evID)
+	}
+	if len(delivered) == 0 {
+		t.Fatal("no events delivered before the budget test")
+	}
+
+	out := resumeCall(t, ctx, srv, targs{
 		"id": task.ID, "since": since, "max_chars": float64(200), "max_bytes": float64(2048), "event_limit": float64(50),
 	})
 	raw := toolJSON(t, out)
@@ -364,16 +395,31 @@ func TestResumeTaskBudgetDropKeepsCursorRecoverable(t *testing.T) {
 	}
 	ch := out["changes"].(map[string]any)
 	tr, _ := out["truncation"].(map[string]any)
-	if tr["overall_applied"] == true {
-		rec, _ := ch["recovery"].(map[string]any)
-		if rec == nil {
-			t.Fatalf("events dropped without recovery: %+v", ch)
-		}
-		if rec["since"] != ch["next_cursor"] {
-			t.Errorf("recovery since = %v, next_cursor = %v", rec["since"], ch["next_cursor"])
-		}
-		if rec["tool"] != "list_changes" {
-			t.Errorf("recovery tool = %v", rec["tool"])
+	if tr["overall_applied"] != true {
+		t.Fatal("expected the overall budget to trim this response")
+	}
+	rec, _ := ch["recovery"].(map[string]any)
+	if rec == nil {
+		t.Fatalf("events dropped without recovery: %+v", ch)
+	}
+	// Recovery must point at the original cursor, not the last discarded event.
+	if rec["since"] != since {
+		t.Errorf("recovery since = %v, want the original %v", rec["since"], since)
+	}
+	if rec["tool"] != "list_changes" {
+		t.Errorf("recovery tool = %v", rec["tool"])
+	}
+	replay, err := mcpTools["list_changes"].fn(ctx, srv, "", targs{"since": rec["since"], "limit": float64(200)})
+	if err != nil {
+		t.Fatalf("list_changes replay: %v", err)
+	}
+	replayIDs := map[int64]bool{}
+	for _, e := range replay.(map[string]any)["events"].([]Event) {
+		replayIDs[e.ID] = true
+	}
+	for _, evID := range delivered {
+		if !replayIDs[evID] {
+			t.Errorf("delivered event %d is not replayable from the recovery cursor", evID)
 		}
 	}
 	if _, ok := ch["scanned"]; !ok {
@@ -470,7 +516,11 @@ func TestResumeTaskMeasurement(t *testing.T) {
 			case "checkpoint":
 				o, e = mcpTools["get_doc"].fn(ctx, srv, "", targs{"id": docs[0].Slug, "include_content": true})
 			case "list_changes":
-				o, e = mcpTools["list_changes"].fn(ctx, srv, "", targs{"since": ch["since"], "limit": float64(100)})
+				since := ch["since"]
+				if rec, ok := ch["recovery"].(map[string]any); ok {
+					since = rec["since"]
+				}
+				o, e = mcpTools["list_changes"].fn(ctx, srv, "", targs{"since": since, "limit": float64(100)})
 			}
 			if e != nil {
 				t.Fatalf("required follow-up %s: %v", category, e)
