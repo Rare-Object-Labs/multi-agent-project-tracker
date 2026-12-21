@@ -379,9 +379,13 @@ func (r *resumeTruncation) report() map[string]any {
 	if required == nil {
 		required = []string{}
 	}
+	fields := make([]string, 0, len(r.fields))
+	for _, f := range r.fields {
+		fields = append(fields, fmt.Sprintf("%v:%v/%v", f["field"], f["kept_chars"], f["original_chars"]))
+	}
 	return map[string]any{
 		"applied": len(r.fields) > 0 || len(dropped) > 0, "limit_chars": r.limit,
-		"max_bytes": r.maxBytes, "fields": r.fields, "overall_applied": r.overall,
+		"max_bytes": r.maxBytes, "fields": fields, "overall_applied": r.overall,
 		"dropped": dropped, "required_retrieval": required,
 	}
 }
@@ -463,6 +467,13 @@ func fitResumeBudget(resp map[string]any, maxBytes int, tr *resumeTruncation) {
 		}
 		parent[key] = []map[string]any{}
 		tr.drop(label, len(list))
+		kept := tr.fields[:0]
+		for _, f := range tr.fields {
+			if field, _ := f["field"].(string); !strings.HasPrefix(field, label+"[") {
+				kept = append(kept, f)
+			}
+		}
+		tr.fields = kept
 	}
 	if cp != nil {
 		dropList(cp, "verification", "checkpoint.verification")
@@ -496,10 +507,10 @@ func fitResumeBudget(resp map[string]any, maxBytes int, tr *resumeTruncation) {
 			return
 		}
 		v, ok := m[key].(string)
-		if !ok || len([]rune(v)) <= 200 {
+		if !ok || len([]rune(v)) <= 120 {
 			return
 		}
-		m[key] = string([]rune(v)[:200]) + "... [truncated]"
+		m[key] = string([]rune(v)[:120]) + "... [truncated]"
 		tr.drop(label, 1)
 	}
 	if cp != nil {
@@ -511,7 +522,15 @@ func fitResumeBudget(resp map[string]any, maxBytes int, tr *resumeTruncation) {
 		}
 	}
 	if taskOut, ok := resp["task"].(map[string]any); ok {
-		for _, k := range []string{"title", "next_action", "summary", "current_step", "status_reason"} {
+		// The checkpoint already carries summary/current step; drop the task
+		// duplicates first, always recording it.
+		for _, k := range []string{"summary", "current_step"} {
+			if v, _ := taskOut[k].(string); v != "" {
+				taskOut[k] = ""
+				tr.drop("task."+k, 1)
+			}
+		}
+		for _, k := range []string{"title", "next_action", "status_reason"} {
 			tighten(taskOut, k, "task."+k)
 		}
 		if cons, ok := taskOut["constraints"].(map[string]any); ok {
@@ -547,7 +566,7 @@ func resumePlanRefs(task *Task, cp *Checkpoint) []map[string]any {
 	return out
 }
 
-func compactEvidence(items []DashboardEvidence, limit int, tr *resumeTruncation) ([]map[string]any, int) {
+func compactEvidence(items []DashboardEvidence, limit int, tr *resumeTruncation, prefix string) ([]map[string]any, int) {
 	out := []map[string]any{}
 	for i, e := range items {
 		if i >= limit {
@@ -558,7 +577,7 @@ func compactEvidence(items []DashboardEvidence, limit int, tr *resumeTruncation)
 			m["ref"] = e.Ref
 		}
 		if e.Summary != "" {
-			m["summary"] = tr.text(fmt.Sprintf("checkpoint.evidence[%d].summary", i), e.Summary)
+			m["summary"] = tr.text(fmt.Sprintf("%s[%d].summary", prefix, i), e.Summary)
 		}
 		out = append(out, m)
 	}
@@ -1157,9 +1176,9 @@ var mcpTools = map[string]mcpTool{
 				if !latest.At.IsZero() {
 					ageSeconds = int64(now.Sub(latest.At).Seconds())
 				}
-				verification, dropped := compactEvidence(latest.Evidence, 20, tr)
+				verification, dropped := compactEvidence(latest.Evidence, 20, tr, "checkpoint.verification")
 				evidenceDropped = dropped
-				tests, dropped := compactEvidence(latest.Tests, 20, tr)
+				tests, dropped := compactEvidence(latest.Tests, 20, tr, "checkpoint.tests")
 				testsDropped = dropped
 				cpDeps, cpDepsDropped := capStrings(latest.DependsOn, 20)
 				cpOut["doc_id"] = latest.DocID
