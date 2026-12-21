@@ -52,7 +52,7 @@ func TestResumeTaskCompactContextAndBudget(t *testing.T) {
 		"evidence": evidence,
 	})
 
-	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "max_chars": 200})
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "max_chars": float64(200)})
 	raw, err := json.Marshal(out)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -126,9 +126,12 @@ func TestResumeTaskMissingCheckpointAndExpiredClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	// A negative TTL makes the claim immediately expired: the worker is gone.
-	if _, err := s.ClaimNextTask(ctx, "agent-a", -time.Minute); err != nil {
+	if _, err := s.ClaimNextTask(ctx, "agent-a", time.Hour); err != nil {
 		t.Fatalf("claim: %v", err)
+	}
+	// Backdate the claim past the configured TTL: the worker is gone.
+	if _, err := s.q(ctx).Exec(ctx, `update tasks set claimed_at = now() - interval '2 hours' where id = $1`, task.ID); err != nil {
+		t.Fatalf("age claim: %v", err)
 	}
 	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID})
 	cp, _ := out["checkpoint"].(map[string]any)
