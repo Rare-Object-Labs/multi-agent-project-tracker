@@ -156,7 +156,7 @@ export async function resume({ directory = process.cwd(), env = process.env, fla
   const client = new McpClient({
     url: mcpUrl(config.tracker_url),
     token: readToken(config.token_file),
-    actor: resolveActor({ env, config }),
+    actor: resolveActor({ flag: flags.actor, env, config }),
     workspace: config.workspace,
   });
   const args = { id: config.task_id };

@@ -248,7 +248,9 @@ func TestResumeTaskMissingCheckpointPreservesTaskConstraints(t *testing.T) {
 	ctx := context.Background()
 	task, err := s.CreateTask(ctx, "Interrupted example", json.RawMessage(`{
 		"project":"example-project","repository":"example-org/example-repo",
-		"depends_on":["dep-a"],"scope":"Do not widen the API.","custom_unknown_field":"keep me private",
+		"branch":"fix/example","commit":"deadbee","pr":"https://example.invalid/pr/9",
+		"milestone":"M2","depends_on":["dep-a"],"scope":"Do not widen the API.",
+		"custom_unknown_field":"keep me private",
 		"next_action":"recover from the last checkpoint"}`), "planner")
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -264,6 +266,11 @@ func TestResumeTaskMissingCheckpointPreservesTaskConstraints(t *testing.T) {
 	}
 	if taskOut["repository"] != "example-org/example-repo" {
 		t.Errorf("repository = %v", taskOut["repository"])
+	}
+	for k, want := range map[string]string{"branch": "fix/example", "commit": "deadbee", "pr": "https://example.invalid/pr/9", "milestone": "M2"} {
+		if taskOut[k] != want {
+			t.Errorf("%s = %v, want %v", k, taskOut[k], want)
+		}
 	}
 	deps, _ := taskOut["dependencies"].([]string)
 	if len(deps) != 1 || deps[0] != "dep-a" {
@@ -405,6 +412,9 @@ func TestResumeTaskIncrementalCursorPaginatesAndSeesPlan(t *testing.T) {
 	for _, r := range req {
 		if strings.Contains(r, planID) {
 			foundPlan = true
+			if !strings.Contains(r, "include_content=true") {
+				t.Errorf("plan retrieval hint lacks include_content=true: %v", r)
+			}
 		}
 	}
 	if !foundPlan {
@@ -668,5 +678,118 @@ func TestListTasksSummaryAndTableView(t *testing.T) {
 	table := out.(map[string]any)["table"].(map[string]any)
 	if _, ok := table["cols"]; !ok {
 		t.Errorf("table = %+v, want cols", table)
+	}
+}
+
+func TestResumeTaskTagOnlyJoinIsUncertain(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Tag join", json.RawMessage(`{"project":"example-project"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"schema": checkpointSchemaV1, "schema_version": 1, "project": "example-project",
+		"status": "running", "checkpoint_seq": 1, "checkpoint_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if _, err := s.CreateDocument(ctx, "checkpoints/example-project/tag-only", "Tag only", checkpointKind,
+		[]string{checkpointTag, "task:" + task.ID}, raw, []byte("# checkpoint\n"), "text/markdown", "agent-a"); err != nil {
+		t.Fatalf("create tag-only checkpoint: %v", err)
+	}
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID})
+	cp, _ := out["checkpoint"].(map[string]any)
+	if cp["fresh"] != false || cp["fresh_uncertain"] != true {
+		t.Errorf("freshness = %v/%v, want false/true for a tag-only join", cp["fresh"], cp["fresh_uncertain"])
+	}
+	sel, _ := out["selection"].(map[string]any)
+	if sel["unjoined"] != 1 || sel["uncertain"] != true {
+		t.Errorf("selection = %+v, want one unjoined and uncertain", sel)
+	}
+}
+
+func TestResumeTaskBootstrapWatermarkDoesNotSkipConcurrentEarlierXid(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Concurrent xid", json.RawMessage(`{"project":"example-project"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	srv := resumeTestServer(s)
+
+	// A starts first and stays open; B starts later and commits.
+	txA, err := s.q(ctx).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin A: %v", err)
+	}
+	defer txA.Rollback(ctx)
+	var aID int64
+	if err := txA.QueryRow(ctx, `insert into events (workspace, kind, actor, task_id)
+		values ('default', 'task_claimed', 'agent-a', $1) returning id`, task.ID).Scan(&aID); err != nil {
+		t.Fatalf("insert A: %v", err)
+	}
+	txB, err := s.q(ctx).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin B: %v", err)
+	}
+	var bID int64
+	if err := txB.QueryRow(ctx, `insert into events (workspace, kind, actor, task_id)
+		values ('default', 'task_completed', 'agent-b', $1) returning id`, task.ID).Scan(&bID); err != nil {
+		t.Fatalf("insert B: %v", err)
+	}
+	if err := txB.Commit(ctx); err != nil {
+		t.Fatalf("commit B: %v", err)
+	}
+
+	// Bootstrap while A is still uncommitted. The cursor must sit at or below
+	// A's xid, otherwise A is skipped forever once it commits.
+	out := resumeCall(t, ctx, srv, targs{"id": task.ID})
+	cursor := out["changes"].(map[string]any)["next_cursor"].(string)
+	if err := txA.Commit(ctx); err != nil {
+		t.Fatalf("commit A: %v", err)
+	}
+	replay, err := mcpTools["list_changes"].fn(ctx, srv, "", targs{"since": cursor, "limit": float64(100)})
+	if err != nil {
+		t.Fatalf("list_changes: %v", err)
+	}
+	ids := map[int64]bool{}
+	for _, e := range replay.(map[string]any)["events"].([]Event) {
+		ids[e.ID] = true
+	}
+	if !ids[aID] {
+		t.Fatalf("concurrent earlier event %d was skipped by bootstrap cursor %q (B=%d)", aID, cursor, bID)
+	}
+}
+
+func TestResumeTaskOverallFlagAfterSuccessfulReduction(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Overall flag", json.RawMessage(`{
+		"project":"example-project","scope":"s","acceptance":"a"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	evidence := []any{}
+	for i := 0; i < 100; i++ {
+		evidence = append(evidence, map[string]any{"kind": "note", "summary": strings.Repeat("evidence-", 60)})
+	}
+	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID, checkpointMeta(task.ID, 1, time.Now().UTC(), map[string]any{
+		"status": "running", "summary": "small summary", "next_action": "continue",
+		"evidence": evidence,
+	}))
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "max_bytes": float64(4096)})
+	raw := toolJSON(t, out)
+	if len(raw) > 4096 {
+		t.Fatalf("response = %d bytes, want <= 4096", len(raw))
+	}
+	if _, ok := out["selection"]; !ok {
+		t.Fatal("expected an ordinary bounded response, not the fallback")
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	if tr["overall_applied"] != true {
+		t.Errorf("overall_applied = %v after a successful reduction", tr["overall_applied"])
+	}
+	dropped, _ := tr["dropped"].(map[string]int)
+	if len(dropped) == 0 {
+		t.Errorf("dropped = %v, want recorded losses", tr["dropped"])
 	}
 }

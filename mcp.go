@@ -1076,7 +1076,7 @@ var mcpTools = map[string]mcpTool{
 					mismatched++
 					continue
 				}
-				if cp.TaskID == "" {
+				if cp.TaskID == "" || cp.TaskIDFromTag {
 					unjoined++
 				}
 				accepted++
@@ -1098,6 +1098,10 @@ var mcpTools = map[string]mcpTool{
 				"status_reason": tr.text("task.status_reason", view.StatusReason),
 				"status_source": view.StatusSource, "project": view.Project,
 				"repository":   tr.text("task.repository", view.Repo),
+				"branch":       tr.text("task.branch", view.Branch),
+				"commit":       tr.text("task.commit", view.Commit),
+				"pr":           tr.text("task.pr", view.PR),
+				"milestone":    tr.text("task.milestone", view.Milestone),
 				"plan":         tr.text("task.plan", view.Plan),
 				"dependencies": deps, "dependencies_dropped": depsDropped,
 				"claimed_by": view.ClaimedBy, "claimed_at": view.ClaimedAt,
@@ -1311,12 +1315,18 @@ var mcpTools = map[string]mcpTool{
 			if reqWS == "" {
 				reqWS = "default"
 			}
+			watermark, err := s.store.ChangeWatermark(ctx)
+			if err != nil {
+				return nil, err
+			}
 			since := a.str("since")
 			replayCursor := since
 			if replayCursor == "" {
+				// Initial recovery replays from the beginning; the forward
+				// cursor below uses the stable watermark instead.
 				replayCursor = fmt.Sprintf("%s:%s:0:0", reqWS, kindsHash(nil))
 			}
-			nextCursor := fmt.Sprintf("%s:%s:0:0", reqWS, kindsHash(nil))
+			nextCursor := fmt.Sprintf("%s:%s:%d:0", reqWS, kindsHash(nil), watermark)
 			scanned := 0
 			hasMore := false
 			if since != "" {
@@ -1344,10 +1354,7 @@ var mcpTools = map[string]mcpTool{
 				}
 				scanned = len(events)
 				hasMore = len(events) == eventLimit
-				for i, e := range events {
-					if i == 0 {
-						nextCursor = eventCursor(e, nil)
-					}
+				for _, e := range events {
 					delivered = append(delivered, compactEvent(e))
 					lastDelivered = eventCursor(e, nil)
 				}
@@ -1433,7 +1440,7 @@ var mcpTools = map[string]mcpTool{
 						res = asString(fetched["ref"])
 					}
 					if fetched["content_truncated"] == true || fetched["content_omitted"] != nil || fetched["found"] == false {
-						planReq(res, "get_doc "+res+" for the full plan")
+						planReq(res, "get_doc "+res+" include_content=true for the full plan")
 					}
 				} else if hasFieldPrefix("plan.") {
 					planReq("first", "get_task "+id+" to locate the plan reference")
@@ -1477,7 +1484,7 @@ var mcpTools = map[string]mcpTool{
 							break
 						}
 						raw := asString(ref["ref"])
-						planReq(raw, "get_doc "+raw+" for the full plan")
+						planReq(raw, "get_doc "+raw+" include_content=true for the full plan")
 					}
 				}
 				if len(tr.required) > 0 {
@@ -1523,7 +1530,7 @@ var mcpTools = map[string]mcpTool{
 						if res == "" {
 							res = asString(fetched["ref"])
 						}
-						planReq(res, "get_doc "+res+" for the full plan")
+						planReq(res, "get_doc "+res+" include_content=true for the full plan")
 						return true
 					}
 				}
@@ -1596,6 +1603,7 @@ var mcpTools = map[string]mcpTool{
 				if !reduce() {
 					break
 				}
+				tr.overall = true
 			}
 			finalize()
 			if raw, err := json.Marshal(resp); err == nil && len(raw) <= maxBytes {

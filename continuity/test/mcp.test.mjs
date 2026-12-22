@@ -127,7 +127,7 @@ test("resume asks for compact task context in the project workspace", async (t) 
     let body = "";
     for await (const chunk of req) body += chunk;
     const { id, params } = JSON.parse(body);
-    seen = { name: params.name, args: params.arguments };
+    seen = { name: params.name, args: params.arguments, actor: req.headers["x-actor"] };
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({
       jsonrpc: "2.0",
@@ -144,8 +144,9 @@ test("resume asks for compact task context in the project workspace", async (t) 
     tracker_url: "http://127.0.0.1:" + port, token_file: tokenFile,
   }));
 
-  const out = await resume({ directory, flags: { since: "ws:hash:1:2", "max-chars": "500", "max-bytes": "4096", "include-plan": "true" } });
+  const out = await resume({ directory, flags: { since: "ws:hash:1:2", "max-chars": "500", "max-bytes": "4096", "include-plan": "true", actor: "codex-agent" } });
   assert.equal(out.schema, "tracker.resume/v1");
   assert.equal(seen.name, "resume_task");
+  assert.equal(seen.actor, "codex-agent", "the --actor flag must win over the configured actor");
   assert.deepEqual(seen.args, { id: "t-1", since: "ws:hash:1:2", max_chars: 500, max_bytes: 4096, include_plan: true, workspace: "work" });
 });
