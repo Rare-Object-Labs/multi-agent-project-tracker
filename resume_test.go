@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -791,5 +792,39 @@ func TestResumeTaskOverallFlagAfterSuccessfulReduction(t *testing.T) {
 	dropped, _ := tr["dropped"].(map[string]int)
 	if len(dropped) == 0 {
 		t.Errorf("dropped = %v, want recorded losses", tr["dropped"])
+	}
+}
+
+// The bootstrap cursor must be captured before any task/checkpoint/plan read.
+// Otherwise a write committed between a read and the watermark can sit behind
+// the cursor forever. The concurrent-xid test covers the watermark semantics;
+// this guards the ordering itself, which is otherwise timing-dependent.
+func TestResumeTaskCapturesWatermarkBeforeReads(t *testing.T) {
+	src, err := os.ReadFile("mcp.go")
+	if err != nil {
+		t.Fatalf("read mcp.go: %v", err)
+	}
+	text := string(src)
+	start := strings.Index(text, `"resume_task": {`)
+	if start < 0 {
+		t.Fatal("resume_task block not found")
+	}
+	end := strings.Index(text[start:], `"enqueue_task": {`)
+	if end < 0 {
+		t.Fatal("resume_task block end not found")
+	}
+	block := text[start : start+end]
+	pos := func(s string) int { return strings.Index(block, s) }
+	watermark := pos("ChangeWatermark")
+	if watermark < 0 {
+		t.Fatal("ChangeWatermark not found in resume_task")
+	}
+	if n := strings.Count(block, "ChangeWatermark"); n != 1 {
+		t.Errorf("ChangeWatermark appears %d times, want exactly 1", n)
+	}
+	for _, read := range []string{"s.store.GetTask(", "s.store.ListDocuments(", "s.store.GetDocument("} {
+		if at := pos(read); at >= 0 && at < watermark {
+			t.Errorf("%s occurs before ChangeWatermark (read=%d watermark=%d)", read, at, watermark)
+		}
 	}
 }

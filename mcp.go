@@ -1008,6 +1008,13 @@ var mcpTools = map[string]mcpTool{
 			if id == "" {
 				return nil, errors.New("id is required")
 			}
+			// Capture the change-feed watermark before ANY task, checkpoint or
+			// plan read. A write committed between a read and the watermark
+			// would otherwise be behind the bootstrap cursor and skipped.
+			watermark, err := s.store.ChangeWatermark(ctx)
+			if err != nil {
+				return nil, err
+			}
 			task, err := s.store.GetTask(ctx, id)
 			if err != nil {
 				return nil, err
@@ -1314,10 +1321,6 @@ var mcpTools = map[string]mcpTool{
 			reqWS := requestWorkspace(ctx).name
 			if reqWS == "" {
 				reqWS = "default"
-			}
-			watermark, err := s.store.ChangeWatermark(ctx)
-			if err != nil {
-				return nil, err
 			}
 			since := a.str("since")
 			replayCursor := since
