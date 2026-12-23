@@ -1271,7 +1271,9 @@ var mcpTools = map[string]mcpTool{
 			planOutRefs := []map[string]any{}
 			for _, ref := range planRefs {
 				raw, _ := ref["ref"].(string)
-				entry := map[string]any{"ref": tr.text("plan.ref", raw), "source": ref["source"]}
+				// Identifiers are not prose: never truncate a ref, or the
+				// recovery command would name a different document.
+				entry := map[string]any{"ref": raw, "source": ref["source"]}
 				// Resolve both slug and UUID references: event matching must not
 				// depend on which form the checkpoint or payload used.
 				if doc, derr := s.store.GetDocument(ctx, raw); derr == nil {
@@ -1460,7 +1462,9 @@ var mcpTools = map[string]mcpTool{
 					return
 				}
 				requiredKeys[key] = true
-				tr.required = append(tr.required, runePrefix(msg, 200))
+				// Keep the complete command and its arguments (a truncated
+				// UUID or slug would not be usable); the count is bounded.
+				tr.required = append(tr.required, msg)
 			}
 			cpDocID := asString(cpOut["doc_id"])
 			cpReq := func(msg string) {
@@ -1488,12 +1492,21 @@ var mcpTools = map[string]mcpTool{
 				if hasFieldPrefix("task.") {
 					taskReq("get_task " + id + " for the full task payload")
 				}
+				// Recovery commands must name a complete identifier. Prefer the
+				// resolved UUID; an unresolved ref can be an arbitrarily long
+				// slug, so recover it through the task or checkpoint instead of
+				// echoing a partial slug.
+				recoverPlanRef := func() {
+					if cpDocID != "" {
+						cpReq("get_doc " + cpDocID + " include_content=true to recover the plan reference")
+					}
+					taskReq("get_task " + id + " to recover the plan reference")
+				}
 				if fetched, ok := planOut["fetched"].(map[string]any); ok {
 					res := asString(fetched["doc_id"])
 					if res == "" {
-						res = asString(fetched["ref"])
-					}
-					if fetched["attachment"] == true {
+						recoverPlanRef()
+					} else if fetched["attachment"] == true {
 						planReq(res, "get_doc "+res+" for the attachment content_url, or get_raw "+res+" for base64 plan content")
 					} else if fetched["content_truncated"] == true || fetched["content_omitted"] != nil || fetched["found"] == false {
 						planReq(res, "get_doc "+res+" include_content=true for the full plan")
@@ -1540,7 +1553,11 @@ var mcpTools = map[string]mcpTool{
 							break
 						}
 						raw := asString(ref["ref"])
-						planReq(raw, "get_doc "+raw+" include_content=true for the full plan")
+						if doc := resolvedPlans[raw]; doc != nil {
+							planReq(doc.ID, "get_doc "+doc.ID+" include_content=true for the full plan")
+						} else {
+							recoverPlanRef()
+						}
 					}
 				}
 				if len(tr.required) > 0 {
@@ -1688,7 +1705,9 @@ var mcpTools = map[string]mcpTool{
 					return
 				}
 				reqSeen[msg] = true
-				required = append(required, runePrefix(msg, 160))
+				// Commands carry identifiers; a truncated command is worse
+				// than a shorter list, so keep each one complete.
+				required = append(required, msg)
 			}
 			add("get_task " + id)
 			if cpDoc != "" {
@@ -1703,11 +1722,13 @@ var mcpTools = map[string]mcpTool{
 					return nil
 				}
 				out := map[string]any{"summary": runePrefix(b.Summary, limit)}
-				if b.Code != "" {
-					out["code"] = runePrefix(b.Code, limit)
+				// code/ref are identifiers: include them whole or omit them,
+				// never as a truncated prefix.
+				if b.Code != "" && len([]rune(b.Code)) <= limit {
+					out["code"] = b.Code
 				}
-				if b.Ref != "" {
-					out["ref"] = runePrefix(b.Ref, limit)
+				if b.Ref != "" && len([]rune(b.Ref)) <= limit {
+					out["ref"] = b.Ref
 				}
 				return out
 			}
@@ -1752,7 +1773,7 @@ var mcpTools = map[string]mcpTool{
 						}
 						raw, _ := ref["ref"].(string)
 						refs = append(refs, map[string]any{
-							"ref": runePrefix(raw, limit), "source": ref["source"],
+							"ref": raw, "source": ref["source"],
 						})
 					}
 					plansFB := map[string]any{"refs": refs}

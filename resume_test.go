@@ -1179,3 +1179,68 @@ func TestResumeTaskBootstrapHasMoreIdentifiesReplayCursor(t *testing.T) {
 		t.Errorf("complete bootstrap changes = %+v, want pagination=bootstrap and no recovery", allChanges)
 	}
 }
+
+func TestResumeTaskNeverTruncatesPlanIdentifiers(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	longPlan := "example-project/" + strings.Repeat("p", 180) + ".md"
+	deps := make([]string, 40)
+	for i := range deps {
+		deps[i] = fmt.Sprintf("%02d-%s", i, strings.Repeat("d", 400))
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"project": "example-project", "plan": longPlan, "scope": "s", "acceptance": "a",
+		"depends_on": deps,
+	})
+	task, err := s.CreateTask(ctx, "Long plan identifiers", payload, "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	srv := resumeTestServer(s)
+
+	normal := resumeCall(t, ctx, srv, targs{"id": task.ID})
+	normalRefs, _ := normal["plans"].(map[string]any)["refs"].([]map[string]any)
+	if len(normalRefs) != 1 || normalRefs[0]["ref"] != longPlan {
+		t.Errorf("normal plan refs = %+v, want the complete %q", normalRefs, longPlan)
+	}
+
+	out := resumeCall(t, ctx, srv, targs{
+		"id": task.ID, "include_plan": true, "max_chars": float64(200), "max_bytes": float64(2048),
+	})
+	raw := toolJSON(t, out)
+	if len(raw) > 2048 {
+		t.Fatalf("response = %d bytes, want <= 2048", len(raw))
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	if tr["overall_applied"] != true {
+		t.Fatalf("truncation = %+v, want the compact fallback", tr)
+	}
+	plans, _ := out["plans"].(map[string]any)
+	refs, _ := plans["refs"].([]map[string]any)
+	for _, ref := range refs {
+		if ref["ref"] != longPlan {
+			t.Errorf("fallback ref = %q, want the complete identifier", ref["ref"])
+		}
+	}
+	if len(refs) == 0 && asInt(plans["refs_dropped"]) == 0 {
+		t.Errorf("plans = %+v, want refs kept or counted as dropped", plans)
+	}
+	req, _ := tr["required_retrieval"].([]string)
+	if len(req) == 0 {
+		t.Fatalf("required_retrieval empty; expected a recovery command")
+	}
+	sawTaskFallback := false
+	for _, r := range req {
+		// Any command mentioning the plan must carry the whole identifier,
+		// never a runePrefix prefix of it.
+		if strings.Contains(r, longPlan[:40]) && !strings.Contains(r, longPlan) {
+			t.Errorf("required command carries a partial plan ref: %q", r)
+		}
+		if strings.Contains(r, "get_task "+task.ID) {
+			sawTaskFallback = true
+		}
+	}
+	if !sawTaskFallback {
+		t.Errorf("required_retrieval = %v, want a get_task fallback for the unresolved ref", req)
+	}
+}
