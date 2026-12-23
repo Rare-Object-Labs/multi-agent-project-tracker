@@ -56,13 +56,23 @@ Behavioral notes:
     hints. `selection` reports capped scans, mismatched or unjoined checkpoints
     and legacy read failures; `checkpoint.fresh` is false when selection is
     uncertain.
-  - Plan changes are matched by plan slug even without `include_plan`.
-    `include_plan=true` fetches only the first plan; remaining refs are under
-    `plans.not_fetched`.
-  - `changes` exposes `scanned` and `has_more`. If the budget drops delivered
-    events, `next_cursor` rolls back to the ORIGINAL replay cursor (the `since`
-    you sent, or the workspace zero cursor) and `changes.recovery` instructs
-    `list_changes` from there - never from the last discarded event.
+  - Plan references are collected from the task payload, task result and
+    latest checkpoint. Plan changes are matched by their raw reference (UUID
+    or slug) even without `include_plan`, including a plan deletion whose
+    lookup now fails. `include_plan=true` fetches only the first plan; text
+    content is inlined subject to `max_chars`. A non-text attachment is not
+    decoded as text: it returns `content_omitted` with its type/size and
+    requires the canonical `get_doc` content_url or `get_raw` read. Remaining
+    refs are under `plans.not_fetched`.
+  - `changes` exposes `scanned` and `has_more`. The initial response is a
+    newest-first task-event sample (`changes.pagination=bootstrap` or
+    `bootstrap_sample`); when `has_more` is true it is non-pageable from
+    `next_cursor`, which is only a forward watermark, and `changes.recovery`
+    identifies the workspace replay cursor (`list_changes since replay_cursor`)
+    for older events. If the budget drops delivered events, `next_cursor`
+    rolls back to the ORIGINAL replay cursor (the `since` you sent, or the
+    workspace zero cursor) and `changes.recovery` instructs `list_changes`
+    from there - never from the last discarded event.
   - The continuity CLI exposes the same knobs: `continuity resume
     [--include-plan] [--since <cursor>] [--max-chars N] [--max-bytes N]
     [--event-limit N]`.

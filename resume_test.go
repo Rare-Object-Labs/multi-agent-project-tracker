@@ -917,12 +917,12 @@ func TestResumeTaskBootstrapWatermarkCapturedBeforePlanRead(t *testing.T) {
 func TestResumeTruncationReservesSuffixAtUnicodeBoundaries(t *testing.T) {
 	suffixLen := len([]rune(resumeTruncationSuffix))
 	for _, limit := range []int{0, 1, suffixLen - 1, suffixLen, suffixLen + 1, 20, 200} {
-		tr := &resumeTruncation{limit: limit}
 		for _, value := range []string{
 			strings.Repeat("\u00e9", 400),
 			strings.Repeat("\U0001F469\u200D\U0001F4BB", 100),
 			"ascii-" + strings.Repeat("x", 400),
 		} {
+			tr := &resumeTruncation{limit: limit}
 			got := tr.text("f", value)
 			if !utf8.ValidString(got) {
 				t.Errorf("limit %d: invalid UTF-8 at a rune boundary", limit)
@@ -933,10 +933,249 @@ func TestResumeTruncationReservesSuffixAtUnicodeBoundaries(t *testing.T) {
 			if limit > suffixLen && !strings.HasSuffix(got, resumeTruncationSuffix) {
 				t.Errorf("limit %d: missing truncation marker", limit)
 			}
+			if limit > suffixLen && len([]rune(value)) > limit && !tr.reported("f") {
+				t.Errorf("limit %d: truncation not recorded in fields", limit)
+			}
 		}
 	}
 	// runePrefix must stay safe (no panic, valid UTF-8) at a zero limit.
 	if got := runePrefix("abc", 0); !utf8.ValidString(got) {
 		t.Errorf("runePrefix zero = %q", got)
+	}
+}
+
+func TestResumeTaskResultPlanAndBlocker(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Result plan", json.RawMessage(`{
+		"project":"example-project","scope":"s","acceptance":"a"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := s.ClaimNextTask(ctx, "agent-a", time.Hour); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	planSlug := "example-project/result-plan.md"
+	if _, err := s.CreateDocument(ctx, planSlug, "Plan", "note", nil, nil, []byte("short result plan"), "text/markdown", "planner"); err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	result, _ := json.Marshal(map[string]any{
+		"plan":    planSlug,
+		"blocker": map[string]any{"code": "review", "summary": "waiting for reviewer", "ref": "ticket-9"},
+	})
+	if _, err := s.CompleteTask(ctx, task.ID, "done", result, "agent-a"); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true})
+	taskOut, _ := out["task"].(map[string]any)
+	if taskOut["plan"] != planSlug {
+		t.Errorf("task plan = %v, want result plan %q", taskOut["plan"], planSlug)
+	}
+	blocker, _ := taskOut["blocker"].(map[string]any)
+	if blocker == nil || blocker["summary"] != "waiting for reviewer" || blocker["code"] != "review" || blocker["ref"] != "ticket-9" {
+		t.Errorf("task blocker = %+v, want result blocker", taskOut["blocker"])
+	}
+	plans, _ := out["plans"].(map[string]any)
+	refs, _ := plans["refs"].([]map[string]any)
+	if len(refs) != 1 || refs[0]["ref"] != planSlug || refs[0]["source"] != "result" {
+		t.Errorf("plan refs = %+v, want one result reference", refs)
+	}
+	fetched, _ := plans["fetched"].(map[string]any)
+	if fetched["found"] != true || fetched["content"] != "short result plan" || fetched["content_truncated"] == true {
+		t.Errorf("fetched plan = %+v, want complete result plan content", fetched)
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	if tr["do_not_act_until_required_reads"] == true || tr["incomplete"] == true {
+		t.Errorf("truncation = %+v, want complete small task context", tr)
+	}
+}
+
+func TestResumeTaskFallbackRetainsResultPlanAndBlocker(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	deps := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		deps = append(deps, fmt.Sprintf("%02d-%s", i, strings.Repeat("d", 400)))
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"project": "example-project", "scope": "s", "acceptance": "a", "depends_on": deps,
+	})
+	task, err := s.CreateTask(ctx, "Fallback result plan", payload, "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := s.ClaimNextTask(ctx, "agent-a", time.Hour); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	planSlug := "example-project/deleted-plan.md"
+	result, _ := json.Marshal(map[string]any{
+		"plan":    planSlug,
+		"blocker": map[string]any{"code": "review", "summary": "waiting for reviewer"},
+	})
+	if _, err := s.CompleteTask(ctx, task.ID, "done", result, "agent-a"); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "max_bytes": float64(2048), "max_chars": float64(200)})
+	raw := toolJSON(t, out)
+	if len(raw) > 2048 {
+		t.Fatalf("resume response = %d bytes, want <= 2048", len(raw))
+	}
+	if _, ok := out["selection"]; ok {
+		t.Fatalf("expected compact fallback, got ordinary response (%d bytes)", len(raw))
+	}
+	taskOut, _ := out["task"].(map[string]any)
+	if taskOut["plan"] != planSlug {
+		t.Errorf("fallback task plan = %v, want %q", taskOut["plan"], planSlug)
+	}
+	blocker, _ := taskOut["blocker"].(map[string]any)
+	if blocker == nil || blocker["summary"] != "waiting for reviewer" {
+		t.Errorf("fallback task blocker = %+v, want result blocker", taskOut["blocker"])
+	}
+	plans, _ := out["plans"].(map[string]any)
+	refs, _ := plans["refs"].([]map[string]any)
+	if len(refs) != 1 || refs[0]["ref"] != planSlug || refs[0]["source"] != "result" {
+		t.Errorf("fallback plan refs = %+v, want result reference", refs)
+	}
+}
+
+func TestResumeTaskNonTextPlanAttachmentNotInlined(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	planSlug := "example-project/plan.pdf"
+	task, err := s.CreateTask(ctx, "Attachment plan", json.RawMessage(`{
+		"project":"example-project","plan":"`+planSlug+`","scope":"s","acceptance":"a"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	plan, err := s.CreateDocument(ctx, planSlug, "Plan attachment", "note", nil, nil,
+		[]byte("%PDF-1.7\n\xff\xfe\x00binary"), "application/pdf", "planner")
+	if err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true, "max_chars": float64(200)})
+	plans, _ := out["plans"].(map[string]any)
+	fetched, _ := plans["fetched"].(map[string]any)
+	if fetched["found"] != true || fetched["doc_id"] != plan.ID {
+		t.Errorf("fetched plan = %+v, want found text attachment %s", fetched, plan.ID)
+	}
+	if _, ok := fetched["content"]; ok {
+		t.Errorf("attachment bytes were inlined as text: %+v", fetched)
+	}
+	if fetched["content_truncated"] == true {
+		t.Errorf("attachment reports text truncation: %+v", fetched)
+	}
+	if omitted, _ := fetched["content_omitted"].(string); !strings.Contains(omitted, "attachment") {
+		t.Errorf("content_omitted = %q, want attachment guidance", omitted)
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	if tr["do_not_act_until_required_reads"] != true || tr["incomplete"] != true {
+		t.Errorf("truncation = %+v, want a required plan read", tr)
+	}
+	req, _ := tr["required_retrieval"].([]string)
+	found := false
+	for _, r := range req {
+		if strings.Contains(r, plan.ID) && strings.Contains(r, "get_doc") && strings.Contains(r, "get_raw") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("required_retrieval = %v, want content_url/get_raw plan guidance", req)
+	}
+}
+
+func TestResumeTaskIncrementalDeliversHardDeletedPlanEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		useID bool
+	}{
+		{name: "slug"}, {name: "uuid", useID: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			ctx := context.Background()
+			planSlug := "example-project/deleted-plan.md"
+			plan, err := s.CreateDocument(ctx, planSlug, "Deleted plan", "note", nil, nil,
+				[]byte("plan content"), "text/markdown", "planner")
+			if err != nil {
+				t.Fatalf("create plan: %v", err)
+			}
+			ref := planSlug
+			if tc.useID {
+				ref = plan.ID
+			}
+			payload, _ := json.Marshal(map[string]any{"project": "example-project", "plan": ref})
+			task, err := s.CreateTask(ctx, "Deleted plan task", payload, "planner")
+			if err != nil {
+				t.Fatalf("create task: %v", err)
+			}
+			srv := resumeTestServer(s)
+			first := resumeCall(t, ctx, srv, targs{"id": task.ID})
+			cursor := first["changes"].(map[string]any)["next_cursor"].(string)
+			if _, err := s.HardDeleteDocument(ctx, plan.ID, plan.Slug, "tester", false); err != nil {
+				t.Fatalf("hard delete plan: %v", err)
+			}
+			next := resumeCall(t, ctx, srv, targs{"id": task.ID, "since": cursor})
+			changes := next["changes"].(map[string]any)
+			events, _ := changes["events"].([]map[string]any)
+			sawDelete := false
+			for _, e := range events {
+				if e["kind"] == "doc_hard_deleted" && e["slug"] == planSlug {
+					sawDelete = true
+				}
+			}
+			if !sawDelete {
+				t.Errorf("incremental events = %+v, want doc_hard_deleted for %s", events, planSlug)
+			}
+			plans, _ := next["plans"].(map[string]any)
+			refs, _ := plans["refs"].([]map[string]any)
+			if len(refs) != 1 || refs[0]["ref"] != ref || refs[0]["found"] != false {
+				t.Errorf("plan refs = %+v, want unresolved reference %q", refs, ref)
+			}
+		})
+	}
+}
+
+func TestResumeTaskBootstrapHasMoreIdentifiesReplayCursor(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Bootstrap sample", json.RawMessage(`{
+		"project":"example-project","scope":"s","acceptance":"a"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := s.ClaimNextTask(ctx, "agent-a", time.Hour); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := s.CompleteTask(ctx, task.ID, "done", json.RawMessage(`{"summary":"done"}`), "agent-a"); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	srv := resumeTestServer(s)
+	out := resumeCall(t, ctx, srv, targs{"id": task.ID, "event_limit": float64(1)})
+	changes, _ := out["changes"].(map[string]any)
+	if changes["has_more"] != true {
+		t.Fatalf("changes = %+v, want has_more true with event_limit=1", changes)
+	}
+	if changes["pagination"] != "bootstrap_sample" || changes["non_pageable"] != true {
+		t.Errorf("changes = %+v, want non-pageable bootstrap sample markers", changes)
+	}
+	rec, _ := changes["recovery"].(map[string]any)
+	if rec == nil || rec["tool"] != "list_changes" || rec["since"] != changes["replay_cursor"] {
+		t.Fatalf("recovery = %+v, replay_cursor = %v", rec, changes["replay_cursor"])
+	}
+	if rec["since"] == changes["next_cursor"] {
+		t.Errorf("recovery cursor %v equals forward next_cursor; older history would be unreachable", rec["since"])
+	}
+	replay, err := mcpTools["list_changes"].fn(ctx, srv, "", targs{"since": rec["since"], "limit": float64(100)})
+	if err != nil {
+		t.Fatalf("list_changes replay: %v", err)
+	}
+	replayed := replay.(map[string]any)["events"].([]Event)
+	if len(replayed) < 2 {
+		t.Errorf("workspace replay from recovery cursor returned %d events, want older task events included", len(replayed))
+	}
+	all := resumeCall(t, ctx, srv, targs{"id": task.ID, "event_limit": float64(10)})
+	allChanges, _ := all["changes"].(map[string]any)
+	if allChanges["has_more"] != false || allChanges["pagination"] != "bootstrap" || allChanges["recovery"] != nil {
+		t.Errorf("complete bootstrap changes = %+v, want pagination=bootstrap and no recovery", allChanges)
 	}
 }

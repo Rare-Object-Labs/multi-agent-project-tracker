@@ -488,10 +488,6 @@ func resumeStrings(values []string, limit int, tr *resumeTruncation, prefix stri
 	return out, dropped
 }
 
-func taskPayloadField(task *Task, key string) string {
-	return asString(lookup(decodeObject(task.Payload), key))
-}
-
 func resumePlanRefs(task *Task, cp *Checkpoint) []map[string]any {
 	seen := map[string]bool{}
 	out := []map[string]any{}
@@ -503,11 +499,37 @@ func resumePlanRefs(task *Task, cp *Checkpoint) []map[string]any {
 		seen[ref] = true
 		out = append(out, map[string]any{"ref": ref, "source": source})
 	}
-	add(taskPayloadField(task, "plan"), "task")
+	// Order matches the effective task view precedence: checkpoint, then
+	// payload, then result, so plans.refs[0] is the plan include_plan fetches.
 	if cp != nil {
 		add(cp.Plan, "checkpoint")
 	}
+	add(parseTaskContext(task.Payload).Plan, "task")
+	add(parseTaskContext(task.Result).Plan, "result")
 	return out
+}
+
+// resumeBlockerOut describes a blocker within max_chars; finalize requires a
+// canonical read whenever a blocker field is truncated.
+func resumeBlockerOut(b *DashboardBlocker, tr *resumeTruncation, prefix string) map[string]any {
+	if b == nil {
+		return nil
+	}
+	out := map[string]any{"summary": tr.text(prefix+".summary", b.Summary)}
+	if b.Code != "" {
+		out["code"] = tr.text(prefix+".code", b.Code)
+	}
+	if b.Ref != "" {
+		out["ref"] = tr.text(prefix+".ref", b.Ref)
+	}
+	if b.Since != nil {
+		out["since"] = b.Since
+	}
+	return out
+}
+
+func taskBlockerOut(b *DashboardBlocker, tr *resumeTruncation) map[string]any {
+	return resumeBlockerOut(b, tr, "task.blocker")
 }
 
 func compactEvidence(items []DashboardEvidence, limit int, tr *resumeTruncation, prefix string) ([]map[string]any, int) {
@@ -1125,6 +1147,7 @@ var mcpTools = map[string]mcpTool{
 				"next_actor":   view.NextActor,
 				"current_step": tr.text("task.current_step", view.CurrentStep),
 				"summary":      tr.text("task.summary", view.Summary),
+				"blocker":      taskBlockerOut(view.Blocker, tr),
 			}
 
 			knownPayload := map[string]bool{
@@ -1214,16 +1237,7 @@ var mcpTools = map[string]mcpTool{
 				cpOut["next_action"] = tr.text("checkpoint.next_action", latest.NextAction)
 				cpOut["current_step"] = tr.text("checkpoint.current_step", latest.CurrentStep)
 				cpOut["summary"] = tr.text("checkpoint.summary", latest.Summary)
-				if latest.Blocker != nil {
-					cpOut["blocker"] = map[string]any{
-						"code":    latest.Blocker.Code,
-						"summary": tr.text("checkpoint.blocker.summary", latest.Blocker.Summary),
-						"ref":     tr.text("checkpoint.blocker.ref", latest.Blocker.Ref),
-						"since":   latest.Blocker.Since,
-					}
-				} else {
-					cpOut["blocker"] = nil
-				}
+				cpOut["blocker"] = resumeBlockerOut(latest.Blocker, tr, "checkpoint.blocker")
 				cpOut["resolution"] = tr.text("checkpoint.resolution", latest.Resolution)
 				cpOut["superseded_by"] = tr.text("checkpoint.superseded_by", latest.SupersededBy)
 				cpOut["legacy"] = latest.Legacy
@@ -1268,6 +1282,13 @@ var mcpTools = map[string]mcpTool{
 					resolvedPlans[raw] = doc
 				} else {
 					entry["found"] = false
+					// A hard-deleted plan no longer resolves, but its
+					// recorded deletion event still carries the referenced
+					// document ID and slug. Keep the raw reference in both
+					// matcher sets so incremental resume delivers that event
+					// instead of advancing past it.
+					planDocIDs[raw] = true
+					planSlugs[raw] = true
 				}
 				planOutRefs = append(planOutRefs, entry)
 			}
@@ -1289,16 +1310,24 @@ var mcpTools = map[string]mcpTool{
 						fetched["slug"] = doc.Slug
 						fetched["version"] = doc.Version
 						fetched["size_bytes"] = doc.SizeBytes
-						content, sizeTruncated, cerr := s.readContentPrefix(ctx, doc, maxChars)
-						if cerr != nil {
-							fetched["content_omitted"] = cerr.Error()
+						fetched["content_type"] = doc.ContentType
+						if !isTextType(doc.ContentType) {
+							// Attachments are not text; never decode them as UTF-8
+							// and report that as a complete plan read.
+							fetched["attachment"] = true
+							fetched["content_omitted"] = fmt.Sprintf("%s attachment (%d bytes): fetch content_url, or get_raw for base64", doc.ContentType, doc.SizeBytes)
 						} else {
-							fetched["content_chars"] = len([]rune(content))
-							fetched["content"] = tr.text("plan.content", content)
-							truncated := sizeTruncated || tr.reported("plan.content")
-							fetched["content_truncated"] = truncated
-							if sizeTruncated && !tr.reported("plan.content") {
-								tr.size("plan.content", len([]rune(content)), int(doc.SizeBytes))
+							content, sizeTruncated, cerr := s.readContentPrefix(ctx, doc, maxChars)
+							if cerr != nil {
+								fetched["content_omitted"] = cerr.Error()
+							} else {
+								fetched["content_chars"] = len([]rune(content))
+								fetched["content"] = tr.text("plan.content", content)
+								truncated := sizeTruncated || tr.reported("plan.content")
+								fetched["content_truncated"] = truncated
+								if sizeTruncated && !tr.reported("plan.content") {
+									tr.size("plan.content", len([]rune(content)), int(doc.SizeBytes))
+								}
 							}
 						}
 					}
@@ -1375,6 +1404,21 @@ var mcpTools = map[string]mcpTool{
 				"last_delivered_cursor": lastDelivered, "count": len(delivered),
 				"scanned": scanned, "has_more": hasMore, "events": delivered,
 			}
+			if since == "" && hasMore {
+				// The bootstrap events are a newest-first task-event sample, not
+				// a page that next_cursor (a forward watermark) can continue.
+				// Older history remains available through workspace replay.
+				changes["pagination"] = "bootstrap_sample"
+				changes["non_pageable"] = true
+				changes["recovery"] = map[string]any{
+					"tool": "list_changes", "since": replayCursor,
+					"reason": "initial task-event sample reached event_limit; older events are not pageable from next_cursor. Replay workspace changes from replay_cursor.",
+				}
+			} else if since == "" {
+				changes["pagination"] = "bootstrap"
+			} else {
+				changes["pagination"] = "forward"
+			}
 
 			resp := map[string]any{
 				"schema":           "tracker.resume/v1",
@@ -1449,7 +1493,9 @@ var mcpTools = map[string]mcpTool{
 					if res == "" {
 						res = asString(fetched["ref"])
 					}
-					if fetched["content_truncated"] == true || fetched["content_omitted"] != nil || fetched["found"] == false {
+					if fetched["attachment"] == true {
+						planReq(res, "get_doc "+res+" for the attachment content_url, or get_raw "+res+" for base64 plan content")
+					} else if fetched["content_truncated"] == true || fetched["content_omitted"] != nil || fetched["found"] == false {
 						planReq(res, "get_doc "+res+" include_content=true for the full plan")
 					}
 				} else if hasFieldPrefix("plan.") {
@@ -1583,6 +1629,11 @@ var mcpTools = map[string]mcpTool{
 					for _, k := range []string{"title", "next_action", "status_reason"} {
 						taskChanged = tighten(taskOut, k, "task."+k, limit) || taskChanged
 					}
+					if b, ok := taskOut["blocker"].(map[string]any); ok {
+						for _, k := range []string{"summary", "code", "ref"} {
+							taskChanged = tighten(b, k, "task.blocker."+k, limit) || taskChanged
+						}
+					}
 					if cons, ok := taskOut["constraints"].(map[string]any); ok {
 						for _, k := range []string{"scope", "acceptance"} {
 							taskChanged = tighten(cons, k, "task.constraints."+k, limit) || taskChanged
@@ -1621,16 +1672,14 @@ var mcpTools = map[string]mcpTool{
 			}
 
 			// Essential fields cannot fit: return a bounded explicit fallback
-			// that keeps canonical IDs, the original replay cursor and the exact
-			// follow-up calls, or fail rather than imply a complete context.
-			next := runePrefix(view.NextAction, 40)
+			// that keeps canonical IDs, plan references, blockers, the original
+			// replay cursor and the exact follow-up calls, or fail rather than
+			// imply a complete context.
 			cpStatus, cpNext, cpDoc := "", "", ""
-			blockerSummary := ""
+			var cpBlocker *DashboardBlocker
 			if latest != nil {
-				cpStatus, cpNext, cpDoc = latest.Status, runePrefix(latest.NextAction, 40), latest.DocID
-				if latest.Blocker != nil {
-					blockerSummary = runePrefix(latest.Blocker.Summary, 40)
-				}
+				cpStatus, cpNext, cpDoc = latest.Status, latest.NextAction, latest.DocID
+				cpBlocker = latest.Blocker
 			}
 			reqSeen := map[string]bool{}
 			required := []string{}
@@ -1649,20 +1698,41 @@ var mcpTools = map[string]mcpTool{
 			for _, r := range tr.required {
 				add(r)
 			}
-			buildFallback := func(limit int) map[string]any {
-				var blocker any
-				if blockerSummary != "" {
-					blocker = map[string]any{"summary": runePrefix(blockerSummary, limit)}
+			fallbackBlocker := func(b *DashboardBlocker, limit int) map[string]any {
+				if b == nil {
+					return nil
 				}
-				return map[string]any{
+				out := map[string]any{"summary": runePrefix(b.Summary, limit)}
+				if b.Code != "" {
+					out["code"] = runePrefix(b.Code, limit)
+				}
+				if b.Ref != "" {
+					out["ref"] = runePrefix(b.Ref, limit)
+				}
+				return out
+			}
+			planRefsDropped := len(planRefsAll) - len(planRefs)
+			buildFallback := func(limit, refLimit int) map[string]any {
+				taskFB := map[string]any{
+					"id": view.ID, "status": view.Status,
+					"next_action": runePrefix(view.NextAction, limit),
+				}
+				if p := runePrefix(view.Plan, limit); p != "" {
+					taskFB["plan"] = p
+				}
+				if b := fallbackBlocker(view.Blocker, limit); b != nil {
+					taskFB["blocker"] = b
+				}
+				cpFB := map[string]any{
+					"present": latest != nil, "doc_id": cpDoc, "status": cpStatus,
+					"next_action": runePrefix(cpNext, limit),
+					"blocker":     fallbackBlocker(cpBlocker, limit),
+					"fresh":       false, "fresh_uncertain": true,
+				}
+				fb := map[string]any{
 					"schema": "tracker.resume/v1", "generated_at": now, "incomplete": true,
 					"workspace": requestWorkspace(ctx).name,
-					"task":      map[string]any{"id": view.ID, "status": view.Status, "next_action": runePrefix(next, limit)},
-					"checkpoint": map[string]any{
-						"present": latest != nil, "doc_id": cpDoc, "status": cpStatus,
-						"next_action": runePrefix(cpNext, limit), "blocker": blocker,
-						"fresh": false, "fresh_uncertain": true,
-					},
+					"task":      taskFB, "checkpoint": cpFB,
 					"changes": map[string]any{
 						"next_cursor": replayCursor, "replay_cursor": replayCursor,
 						"scanned": scanned, "has_more": hasMore,
@@ -1674,15 +1744,43 @@ var mcpTools = map[string]mcpTool{
 						"incomplete": true,
 					},
 				}
-			}
-			for _, limit := range []int{40, 20, 10, 0} {
-				fb := buildFallback(limit)
-				raw, err := json.Marshal(fb)
-				if err != nil {
-					return nil, err
+				if len(planRefs) > 0 {
+					refs := make([]map[string]any, 0, refLimit)
+					for i, ref := range planRefs {
+						if i >= refLimit {
+							break
+						}
+						raw, _ := ref["ref"].(string)
+						refs = append(refs, map[string]any{
+							"ref": runePrefix(raw, limit), "source": ref["source"],
+						})
+					}
+					plansFB := map[string]any{"refs": refs}
+					if d := planRefsDropped + len(planRefs) - len(refs); d > 0 {
+						plansFB["refs_dropped"] = d
+					}
+					fb["plans"] = plansFB
+				} else if planRefsDropped > 0 {
+					fb["plans"] = map[string]any{"refs": []map[string]any{}, "refs_dropped": planRefsDropped}
 				}
-				if len(raw) <= maxBytes {
-					return fb, nil
+				return fb
+			}
+			refCaps := []int{len(planRefs)}
+			for _, c := range []int{5, 3, 1, 0} {
+				if c < len(planRefs) {
+					refCaps = append(refCaps, c)
+				}
+			}
+			for _, refCap := range refCaps {
+				for _, limit := range []int{40, 20, 10, 0} {
+					fb := buildFallback(limit, refCap)
+					raw, err := json.Marshal(fb)
+					if err != nil {
+						return nil, err
+					}
+					if len(raw) <= maxBytes {
+						return fb, nil
+					}
 				}
 			}
 			return nil, fmt.Errorf("resume context for %s cannot fit max_bytes=%d; use get_task %s and get_doc %s", id, maxBytes, id, cpDoc)
