@@ -24,21 +24,58 @@ Add `--header "Authorization: Bearer <token>"` when `API_TOKENS` is set, and
 clients (Cursor `url`, Gemini CLI `httpUrl`) configure the same endpoint and
 headers.
 
-Tools (26):
+Tools (27):
 - **Docs:** `list_docs`, `get_doc`, `get_raw`, `create_doc`, `update_doc`,
   `lock_status`, `retag_doc`, `soft_delete_doc`, `restore_doc`,
   `hard_delete_doc`, `list_tags`
 - **Folios:** `list_folios`, `create_folio`, `get_folio`, `get_folio_file`,
   `add_folio_file`
-- **Tasks:** `list_tasks`, `get_task`, `enqueue_task`, `claim_task`,
-  `complete_task`
+- **Tasks:** `list_tasks`, `get_task`, `resume_task`, `enqueue_task`,
+  `claim_task`, `complete_task`
 - **Workspaces:** `list_workspaces`, `create_workspace`
 - **Actors & changes:** `list_actors`, `actor_activity`, `list_changes`
 
 Behavioral notes:
 - `update_doc` runs the lease acquire + `If-Match` write + release server-side.
 - `list_docs`, `list_folios`, and `get_folio` default to `view=table`
-  (`{cols, rows}`) over MCP for token efficiency.
+  (`{cols, rows}`) over MCP for token efficiency. `list_tasks` defaults to
+  `view=full`; `view=summary` returns compact task objects and `view=table` a
+  `{cols, rows}` projection.
+- `resume_task` returns a compact resume bundle for one task: task state and
+  constraints, the latest checkpoint, plan references, Git refs, verification,
+  blockers, next action, selection/freshness/truncation indicators and a
+  workspace change cursor. Full documents still come from `get_doc`.
+  - `max_chars` bounds each free-text field; `max_bytes` (default 32768, min
+    2048) bounds the serialized response. If the budget forces losses,
+    `truncation.dropped` and `truncation.required_retrieval` name what was lost
+    and how to fetch it. When
+    `truncation.do_not_act_until_required_reads` is true, fetch those exact IDs
+    before acting; `incomplete` mirrors that state.
+  - Omissions from unknown or incomplete task payload fields, capped
+    dependencies/evidence and plan prefixes are all reported with retrieval
+    hints. `selection` reports capped scans, mismatched or unjoined checkpoints
+    and legacy read failures; `checkpoint.fresh` is false when selection is
+    uncertain.
+  - Plan references are collected from the task payload, task result and
+    latest checkpoint. Plan changes are matched by their raw reference (UUID
+    or slug) even without `include_plan`, including a plan deletion whose
+    lookup now fails. `include_plan=true` fetches only the first plan; text
+    content is inlined subject to `max_chars`. A non-text attachment is not
+    decoded as text: it returns `content_omitted` with its type/size and
+    requires the canonical `get_doc` content_url or `get_raw` read. Remaining
+    refs are under `plans.not_fetched`.
+  - `changes` exposes `scanned` and `has_more`. The initial response is a
+    newest-first task-event sample (`changes.pagination=bootstrap` or
+    `bootstrap_sample`); when `has_more` is true it is non-pageable from
+    `next_cursor`, which is only a forward watermark, and `changes.recovery`
+    identifies the workspace replay cursor (`list_changes since replay_cursor`)
+    for older events. If the budget drops delivered events, `next_cursor`
+    rolls back to the ORIGINAL replay cursor (the `since` you sent, or the
+    workspace zero cursor) and `changes.recovery` instructs `list_changes`
+    from there - never from the last discarded event.
+  - The continuity CLI exposes the same knobs: `continuity resume
+    [--include-plan] [--since <cursor>] [--max-chars N] [--max-bytes N]
+    [--event-limit N]`.
 - Mutating tools require the `X-Actor` header.
 - `hard_delete_doc` requires `confirm` equal to the exact slug; deleting a
   non-empty folio (soft or hard) requires `cascade=true`.

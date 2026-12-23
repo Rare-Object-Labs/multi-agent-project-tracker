@@ -1471,6 +1471,17 @@ func eventCursor(e Event, kinds []string) string {
 	return fmt.Sprintf("%s:%s:%s:%d", ws, kindsHash(normalizeKinds(kinds)), e.XactID, e.ID)
 }
 
+// ChangeWatermark is the oldest still-active transaction id. A cursor at
+// (watermark, 0) is safe: a transaction that started earlier but commits later
+// still has xid >= watermark, so it is never skipped.
+func (s *Store) ChangeWatermark(ctx context.Context) (uint64, error) {
+	var raw string
+	if err := s.q(ctx).QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&raw); err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(raw, 10, 64)
+}
+
 // ListEvents retrieves change events starting after the cursor `since`.
 func (s *Store) ListEvents(ctx context.Context, since string, kinds []string, limit int) ([]Event, string, error) {
 	if limit <= 0 {

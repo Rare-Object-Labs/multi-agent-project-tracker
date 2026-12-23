@@ -89,6 +89,7 @@ type Checkpoint struct {
 	Schema         string              `json:"schema"`
 	SchemaVersion  int                 `json:"schema_version"`
 	TaskID         string              `json:"task_id,omitempty"`
+	TaskIDFromTag  bool                `json:"task_id_from_tag,omitempty"`
 	Project        string              `json:"project,omitempty"`
 	Plan           string              `json:"plan,omitempty"`
 	Repo           string              `json:"repo,omitempty"`
@@ -894,6 +895,7 @@ func parseCheckpointDocument(doc *Document, content string) *Checkpoint {
 		for _, tag := range doc.Tags {
 			if strings.HasPrefix(tag, "task:") {
 				cp.TaskID = strings.TrimSpace(strings.TrimPrefix(tag, "task:"))
+				cp.TaskIDFromTag = true
 				break
 			}
 		}
