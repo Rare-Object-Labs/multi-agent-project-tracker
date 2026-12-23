@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func resumeTestServer(s *Store) *Server {
@@ -826,5 +827,116 @@ func TestResumeTaskCapturesWatermarkBeforeReads(t *testing.T) {
 		if at := pos(read); at >= 0 && at < watermark {
 			t.Errorf("%s occurs before ChangeWatermark (read=%d watermark=%d)", read, at, watermark)
 		}
+	}
+}
+
+func TestResumeTaskBootstrapWatermarkCapturedBeforePlanRead(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "Watermark ordering", json.RawMessage(`{
+		"project":"example-project","plan":"example-project/plan.md"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	plan, err := s.CreateDocument(ctx, "example-project/plan.md", "Plan", "note", nil, nil,
+		[]byte("plan v1"), "text/markdown", "planner")
+	if err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	createCheckpointDoc(t, s, "checkpoints/example-project/"+task.ID, checkpointMeta(task.ID, 1, time.Now().UTC(), nil))
+
+	// U updates the plan and holds ACCESS EXCLUSIVE on documents. The resume
+	// read blocks here, so U commits exactly between that read and where the
+	// old code captured its watermark.
+	txU, err := s.q(ctx).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin U: %v", err)
+	}
+	defer txU.Rollback(ctx)
+	if _, err := txU.Exec(ctx, `update documents set title = 'Plan v2' where id = $1`, plan.ID); err != nil {
+		t.Fatalf("update plan: %v", err)
+	}
+	var uEventID int64
+	if err := txU.QueryRow(ctx, `insert into events (workspace, kind, actor, doc_id)
+		values ('default', 'doc_updated', 'tester', $1) returning id`, plan.ID).Scan(&uEventID); err != nil {
+		t.Fatalf("insert plan event: %v", err)
+	}
+	if _, err := txU.Exec(ctx, `lock table documents in access exclusive mode`); err != nil {
+		t.Fatalf("lock documents: %v", err)
+	}
+
+	type resumeResult struct {
+		out map[string]any
+		err error
+	}
+	ch := make(chan resumeResult, 1)
+	go func() {
+		o, e := mcpTools["resume_task"].fn(ctx, resumeTestServer(s), "", targs{"id": task.ID, "include_plan": true})
+		m, _ := o.(map[string]any)
+		ch <- resumeResult{m, e}
+	}()
+
+	// Wait until the resume query is actually blocked on the documents lock.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := s.q(ctx).QueryRow(ctx, `select count(*) from pg_stat_activity
+			where wait_event_type = 'Lock' and query ilike '%from documents%'`).Scan(&waiting); err != nil {
+			t.Fatalf("inspect pg_stat_activity: %v", err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("resume did not block on the documents lock")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err := txU.Commit(ctx); err != nil {
+		t.Fatalf("commit U: %v", err)
+	}
+	res := <-ch
+	if res.err != nil {
+		t.Fatalf("resume: %v", res.err)
+	}
+	changes, _ := res.out["changes"].(map[string]any)
+	cursor, _ := changes["next_cursor"].(string)
+	replay, err := mcpTools["list_changes"].fn(ctx, resumeTestServer(s), "", targs{"since": cursor, "limit": float64(100)})
+	if err != nil {
+		t.Fatalf("list_changes: %v", err)
+	}
+	ids := map[int64]bool{}
+	for _, e := range replay.(map[string]any)["events"].([]Event) {
+		ids[e.ID] = true
+	}
+	if !ids[uEventID] {
+		t.Fatalf("plan event %d was skipped by bootstrap cursor %q", uEventID, cursor)
+	}
+}
+
+func TestResumeTruncationReservesSuffixAtUnicodeBoundaries(t *testing.T) {
+	suffixLen := len([]rune(resumeTruncationSuffix))
+	for _, limit := range []int{0, 1, suffixLen - 1, suffixLen, suffixLen + 1, 20, 200} {
+		tr := &resumeTruncation{limit: limit}
+		for _, value := range []string{
+			strings.Repeat("\u00e9", 400),
+			strings.Repeat("\U0001F469\u200D\U0001F4BB", 100),
+			"ascii-" + strings.Repeat("x", 400),
+		} {
+			got := tr.text("f", value)
+			if !utf8.ValidString(got) {
+				t.Errorf("limit %d: invalid UTF-8 at a rune boundary", limit)
+			}
+			if limit > 0 && utf8.RuneCountInString(got) > limit {
+				t.Errorf("limit %d: result has %d runes", limit, utf8.RuneCountInString(got))
+			}
+			if limit > suffixLen && !strings.HasSuffix(got, resumeTruncationSuffix) {
+				t.Errorf("limit %d: missing truncation marker", limit)
+			}
+		}
+	}
+	// runePrefix must stay safe (no panic, valid UTF-8) at a zero limit.
+	if got := runePrefix("abc", 0); !utf8.ValidString(got) {
+		t.Errorf("runePrefix zero = %q", got)
 	}
 }

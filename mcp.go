@@ -340,6 +340,8 @@ type resumeTruncation struct {
 	incomplete bool
 }
 
+const resumeTruncationSuffix = "... [truncated]"
+
 func (r *resumeTruncation) text(field, value string) string {
 	if value == "" || r.limit <= 0 {
 		return value
@@ -348,10 +350,15 @@ func (r *resumeTruncation) text(field, value string) string {
 	if len(runes) <= r.limit {
 		return value
 	}
+	// The marker counts against max_chars, or the "bounded" field overflows it.
+	keep := r.limit - len([]rune(resumeTruncationSuffix))
+	if keep <= 0 {
+		return string([]rune(resumeTruncationSuffix)[:r.limit])
+	}
 	r.fields = append(r.fields, map[string]any{
-		"field": field, "original_chars": len(runes), "kept_chars": r.limit,
+		"field": field, "original_chars": len(runes), "kept_chars": keep,
 	})
-	return string(runes[:r.limit]) + "... [truncated]"
+	return string(runes[:keep]) + resumeTruncationSuffix
 }
 
 func (r *resumeTruncation) reported(field string) bool {
