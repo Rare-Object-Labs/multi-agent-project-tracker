@@ -1183,7 +1183,13 @@ func TestResumeTaskBootstrapHasMoreIdentifiesReplayCursor(t *testing.T) {
 func TestResumeTaskNeverTruncatesPlanIdentifiers(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	longPlan := "example-project/" + strings.Repeat("p", 180) + ".md"
+	longPlan := "example-project/" + strings.Repeat("p", 220) + ".md"
+	resolvedSlug := "example-project/" + strings.Repeat("r", 220) + ".md"
+	resolved, err := s.CreateDocument(ctx, resolvedSlug, "Secondary plan", "note", nil, nil,
+		[]byte("secondary plan body"), "text/markdown", "planner")
+	if err != nil {
+		t.Fatalf("create secondary plan: %v", err)
+	}
 	deps := make([]string, 40)
 	for i := range deps {
 		deps[i] = fmt.Sprintf("%02d-%s", i, strings.Repeat("d", 400))
@@ -1196,12 +1202,46 @@ func TestResumeTaskNeverTruncatesPlanIdentifiers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
+	if _, err := s.ClaimNextTask(ctx, "agent-a", time.Hour); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	result, _ := json.Marshal(map[string]any{"plan": resolvedSlug})
+	if _, err := s.CompleteTask(ctx, task.ID, "done", result, "agent-a"); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
 	srv := resumeTestServer(s)
 
-	normal := resumeCall(t, ctx, srv, targs{"id": task.ID})
-	normalRefs, _ := normal["plans"].(map[string]any)["refs"].([]map[string]any)
-	if len(normalRefs) != 1 || normalRefs[0]["ref"] != longPlan {
-		t.Errorf("normal plan refs = %+v, want the complete %q", normalRefs, longPlan)
+	// Ordinary response, with a reference longer than max_chars=200: the
+	// reference must still be complete and the response must not be the
+	// fallback projection.
+	normal := resumeCall(t, ctx, srv, targs{
+		"id": task.ID, "include_plan": true, "max_chars": float64(200), "max_bytes": float64(16384),
+	})
+	if _, ok := normal["selection"]; !ok {
+		t.Fatalf("expected the ordinary response with selection, got %s", toolJSON(t, normal))
+	}
+	normalPlans, _ := normal["plans"].(map[string]any)
+	normalRefs, _ := normalPlans["refs"].([]map[string]any)
+	if len(normalRefs) != 2 || normalRefs[0]["ref"] != longPlan || normalRefs[1]["ref"] != resolvedSlug {
+		t.Fatalf("normal plan refs = %+v, want both complete refs", normalRefs)
+	}
+	nf, _ := normalPlans["not_fetched"].([]map[string]any)
+	if len(nf) != 1 || nf[0]["ref"] != resolvedSlug {
+		t.Errorf("not_fetched = %+v, want the complete secondary slug", nf)
+	}
+	normalTr, _ := normal["truncation"].(map[string]any)
+	normalReq, _ := normalTr["required_retrieval"].([]string)
+	sawResolvedUUID := false
+	for _, r := range normalReq {
+		if strings.Contains(r, resolvedSlug[:40]) && !strings.Contains(r, resolvedSlug) {
+			t.Errorf("required command carries a partial plan slug: %q", r)
+		}
+		if strings.Contains(r, "get_doc "+resolved.ID) {
+			sawResolvedUUID = true
+		}
+	}
+	if !sawResolvedUUID {
+		t.Errorf("required_retrieval = %v, want the resolved secondary plan by UUID %s", normalReq, resolved.ID)
 	}
 
 	out := resumeCall(t, ctx, srv, targs{
@@ -1215,15 +1255,26 @@ func TestResumeTaskNeverTruncatesPlanIdentifiers(t *testing.T) {
 	if tr["overall_applied"] != true {
 		t.Fatalf("truncation = %+v, want the compact fallback", tr)
 	}
+	if tr["required_retrieval_complete"] == false {
+		rr, _ := tr["restart_recovery"].([]string)
+		if len(rr) == 0 {
+			t.Errorf("truncation reports an incomplete read list without restart_recovery: %+v", tr)
+		}
+	}
 	plans, _ := out["plans"].(map[string]any)
 	refs, _ := plans["refs"].([]map[string]any)
 	for _, ref := range refs {
-		if ref["ref"] != longPlan {
-			t.Errorf("fallback ref = %q, want the complete identifier", ref["ref"])
+		ident := asString(ref["ref"])
+		if ident != longPlan && ident != resolvedSlug {
+			t.Errorf("fallback ref = %q, want a complete identifier", ident)
 		}
 	}
 	if len(refs) == 0 && asInt(plans["refs_dropped"]) == 0 {
 		t.Errorf("plans = %+v, want refs kept or counted as dropped", plans)
+	}
+	taskOut, _ := out["task"].(map[string]any)
+	if p, ok := taskOut["plan"].(string); ok && p != longPlan {
+		t.Errorf("fallback task.plan = %q, want the complete identifier or omission", p)
 	}
 	req, _ := tr["required_retrieval"].([]string)
 	if len(req) == 0 {
@@ -1231,10 +1282,12 @@ func TestResumeTaskNeverTruncatesPlanIdentifiers(t *testing.T) {
 	}
 	sawTaskFallback := false
 	for _, r := range req {
-		// Any command mentioning the plan must carry the whole identifier,
+		// Any command mentioning a plan must carry the whole identifier,
 		// never a runePrefix prefix of it.
-		if strings.Contains(r, longPlan[:40]) && !strings.Contains(r, longPlan) {
-			t.Errorf("required command carries a partial plan ref: %q", r)
+		for _, ident := range []string{longPlan, resolvedSlug} {
+			if strings.Contains(r, ident[:40]) && !strings.Contains(r, ident) {
+				t.Errorf("required command carries a partial plan ref: %q", r)
+			}
 		}
 		if strings.Contains(r, "get_task "+task.ID) {
 			sawTaskFallback = true
@@ -1242,5 +1295,113 @@ func TestResumeTaskNeverTruncatesPlanIdentifiers(t *testing.T) {
 	}
 	if !sawTaskFallback {
 		t.Errorf("required_retrieval = %v, want a get_task fallback for the unresolved ref", req)
+	}
+}
+
+func TestResumeTaskNoPlanSkipsRecoveryReads(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	task, err := s.CreateTask(ctx, "No plan", json.RawMessage(`{
+		"project":"example-project","scope":"s","acceptance":"a"}`), "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true})
+	plans, _ := out["plans"].(map[string]any)
+	fetched, _ := plans["fetched"].(map[string]any)
+	if fetched["found"] != false || fetched["reason"] != "no plan reference" {
+		t.Errorf("fetched = %+v, want a certain no-plan answer", fetched)
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	req, _ := tr["required_retrieval"].([]string)
+	for _, r := range req {
+		if strings.Contains(r, "plan reference") {
+			t.Errorf("required read %q asks to recover a plan that does not exist", r)
+		}
+	}
+	if tr["do_not_act_until_required_reads"] == true || tr["incomplete"] == true {
+		t.Errorf("truncation = %+v, want no required reads for a certain no-plan task", tr)
+	}
+}
+
+func TestResumeTaskUUIDPlanDoesNotAdoptSlugSuccessor(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	uuid := "00000000-0000-4000-8000-000000000001"
+	replacement, err := s.CreateDocument(ctx, uuid, "Replacement", "note", nil, nil,
+		[]byte("replacement body"), "text/markdown", "planner")
+	if err != nil {
+		t.Fatalf("create replacement: %v", err)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"project": "example-project", "plan": uuid, "scope": "s", "acceptance": "a",
+	})
+	task, err := s.CreateTask(ctx, "UUID plan", payload, "planner")
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	out := resumeCall(t, ctx, resumeTestServer(s), targs{"id": task.ID, "include_plan": true})
+	plans, _ := out["plans"].(map[string]any)
+	refs, _ := plans["refs"].([]map[string]any)
+	if len(refs) != 1 || refs[0]["found"] != false || refs[0]["identity_mismatch"] != true {
+		t.Fatalf("plan refs = %+v, want the UUID kept unresolved with an identity mismatch", refs)
+	}
+	if refs[0]["doc_id"] == replacement.ID {
+		t.Errorf("plan ref adopted the slug successor %s", replacement.ID)
+	}
+	fetched, _ := plans["fetched"].(map[string]any)
+	if fetched["found"] != false {
+		t.Errorf("fetched = %+v, want the successor not adopted", fetched)
+	}
+	if _, ok := fetched["content"]; ok {
+		t.Errorf("successor content was inlined: %+v", fetched)
+	}
+	tr, _ := out["truncation"].(map[string]any)
+	req, _ := tr["required_retrieval"].([]string)
+	for _, r := range req {
+		if strings.Contains(r, replacement.ID) {
+			t.Errorf("required read %q names the unverified successor", r)
+		}
+	}
+}
+
+func TestRequiredCommandDedupeAndCap(t *testing.T) {
+	msgs := []string{
+		"get_task abc", "get_task abc for the full task payload",
+		"get_doc cp1 include_content=true", "get_doc cp1 include_content=true for the full checkpoint",
+		"list_changes since ws:h:1:0", "list_changes since ws:h:1:0 to replay every event",
+	}
+	for i := 0; i < 6; i++ {
+		msgs = append(msgs, fmt.Sprintf("get_doc plan%d include_content=true", i))
+	}
+	seen := map[string]bool{}
+	var kept []string
+	dropped := 0
+	for _, m := range msgs {
+		var d bool
+		kept, d = appendRequiredCommand(kept, seen, m, 8)
+		if d {
+			dropped++
+		}
+	}
+	if len(kept) != 8 || dropped != 1 {
+		t.Fatalf("kept %d dropped %d, want 8 kept and 1 dropped", len(kept), dropped)
+	}
+	keys := map[string]bool{}
+	for _, k := range kept {
+		if strings.HasSuffix(k, resumeTruncationSuffix) {
+			t.Errorf("kept command is truncated: %q", k)
+		}
+		key := requiredCommandKey(k)
+		if keys[key] {
+			t.Errorf("duplicate resource key %q in %v", key, kept)
+		}
+		keys[key] = true
+	}
+	if requiredCommandKey("get_task abc") != requiredCommandKey("get_task abc for the full task payload") {
+		t.Errorf("bare and explanatory task reads do not dedupe")
+	}
+	if requiredCommandKey("get_doc x") != requiredCommandKey("get_raw x") {
+		t.Errorf("get_doc and get_raw for the same document do not dedupe")
 	}
 }

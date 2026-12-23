@@ -330,14 +330,17 @@ func docList(view, key string, docs []Document, total, limit, offset int) map[st
 // resumeTruncation records every field shortened for a resume response, so a
 // caller can tell absent data from elided data.
 type resumeTruncation struct {
-	limit      int
-	maxBytes   int
-	fields     []map[string]any
-	dropped    map[string]int
-	required   []string
-	overall    bool
-	doNotAct   bool
-	incomplete bool
+	limit    int
+	maxBytes int
+	fields   []map[string]any
+	dropped  map[string]int
+	required []string
+	// requiredDropped counts distinct required reads omitted by the command
+	// cap, so an incomplete list is reported rather than implied complete.
+	requiredDropped int
+	overall         bool
+	doNotAct        bool
+	incomplete      bool
 }
 
 const resumeTruncationSuffix = "... [truncated]"
@@ -406,6 +409,8 @@ func (r *resumeTruncation) report() map[string]any {
 		"applied": len(r.fields) > 0 || len(dropped) > 0, "limit_chars": r.limit,
 		"max_bytes": r.maxBytes, "fields": fields, "fields_total": len(r.fields),
 		"overall_applied": r.overall, "dropped": dropped, "required_retrieval": required,
+		"required_retrieval_dropped":      r.requiredDropped,
+		"required_retrieval_complete":     r.requiredDropped == 0,
 		"do_not_act_until_required_reads": r.doNotAct, "incomplete": r.incomplete,
 	}
 }
@@ -506,6 +511,85 @@ func resumePlanRefs(task *Task, cp *Checkpoint) []map[string]any {
 	}
 	add(parseTaskContext(task.Payload).Plan, "task")
 	add(parseTaskContext(task.Result).Plan, "result")
+	return out
+}
+
+// looksLikeUUID reports whether s is a canonical 8-4-4-4-12 hex UUID.
+func looksLikeUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// requiredCommandKey groups recovery commands by the resource they read, so a
+// bare command and its explanatory variant do not both consume a slot.
+func requiredCommandKey(msg string) string {
+	f := strings.Fields(msg)
+	if len(f) == 0 {
+		return msg
+	}
+	switch f[0] {
+	case "get_task":
+		if len(f) > 1 {
+			return "task:" + f[1]
+		}
+	case "get_doc", "get_raw":
+		if len(f) > 1 {
+			return "doc:" + f[1]
+		}
+	case "list_changes":
+		for i := 1; i+1 < len(f); i++ {
+			if f[i] == "since" {
+				return "changes:" + f[i+1]
+			}
+		}
+	case "list_docs":
+		return "list_docs:" + strings.Join(f[1:], " ")
+	}
+	return msg
+}
+
+// appendRequiredCommand adds a complete command once per resource, up to
+// limit, and reports whether a distinct command was dropped.
+func appendRequiredCommand(list []string, seen map[string]bool, msg string, limit int) ([]string, bool) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return list, false
+	}
+	key := requiredCommandKey(msg)
+	if seen[key] {
+		return list, false
+	}
+	if len(list) >= limit {
+		return list, true
+	}
+	seen[key] = true
+	return append(list, msg), false
+}
+
+// resumeRestartCommands names the canonical sources to restart recovery from
+// when the required-read list had to drop entries.
+func resumeRestartCommands(id, cpDocID, replayCursor string) []string {
+	out := []string{"get_task " + id}
+	if cpDocID != "" {
+		out = append(out, "get_doc "+cpDocID+" include_content=true")
+	}
+	if replayCursor != "" {
+		out = append(out, "list_changes since "+replayCursor)
+	}
 	return out
 }
 
@@ -1277,11 +1361,23 @@ var mcpTools = map[string]mcpTool{
 				// Resolve both slug and UUID references: event matching must not
 				// depend on which form the checkpoint or payload used.
 				if doc, derr := s.store.GetDocument(ctx, raw); derr == nil {
-					entry["doc_id"] = doc.ID
-					entry["slug"] = doc.Slug
-					planDocIDs[doc.ID] = true
-					planSlugs[doc.Slug] = true
-					resolvedPlans[raw] = doc
+					if looksLikeUUID(raw) && doc.ID != raw {
+						// Store lookup is UUID-or-slug. A UUID-bound ref must
+						// never silently adopt a different row that now owns
+						// that slug: keep the ref unresolved and require an
+						// explicit revalidation before using the successor.
+						entry["found"] = false
+						entry["identity_mismatch"] = true
+						entry["successor_doc_id"] = doc.ID
+						planDocIDs[raw] = true
+						planSlugs[raw] = true
+					} else {
+						entry["doc_id"] = doc.ID
+						entry["slug"] = doc.Slug
+						planDocIDs[doc.ID] = true
+						planSlugs[doc.Slug] = true
+						resolvedPlans[raw] = doc
+					}
 				} else {
 					entry["found"] = false
 					// A hard-deleted plan no longer resolves, but its
@@ -1458,10 +1554,13 @@ var mcpTools = map[string]mcpTool{
 				if msg == "" || requiredKeys[key] {
 					return
 				}
+				// Mark the key even when capped: repeats of a dropped read are
+				// not new losses, and the caller is told the list is incomplete.
+				requiredKeys[key] = true
 				if len(tr.required) >= 8 {
+					tr.requiredDropped++
 					return
 				}
-				requiredKeys[key] = true
 				// Keep the complete command and its arguments (a truncated
 				// UUID or slug would not be usable); the count is bounded.
 				tr.required = append(tr.required, msg)
@@ -1505,7 +1604,12 @@ var mcpTools = map[string]mcpTool{
 				if fetched, ok := planOut["fetched"].(map[string]any); ok {
 					res := asString(fetched["doc_id"])
 					if res == "" {
-						recoverPlanRef()
+						// No plan anywhere is a certain answer, not a reason
+						// to re-read the same task/checkpoint; recover only
+						// when a ref exists or selection may have missed one.
+						if len(planRefsAll) > 0 || uncertain {
+							recoverPlanRef()
+						}
 					} else if fetched["attachment"] == true {
 						planReq(res, "get_doc "+res+" for the attachment content_url, or get_raw "+res+" for base64 plan content")
 					} else if fetched["content_truncated"] == true || fetched["content_omitted"] != nil || fetched["found"] == false {
@@ -1563,8 +1667,13 @@ var mcpTools = map[string]mcpTool{
 				if len(tr.required) > 0 {
 					tr.doNotAct = true
 				}
-				tr.incomplete = tr.overall || len(tr.required) > 0
-				resp["truncation"] = tr.report()
+				tr.incomplete = tr.overall || len(tr.required) > 0 || tr.requiredDropped > 0
+				tm := tr.report()
+				if tr.requiredDropped > 0 {
+					tm["required_retrieval_incomplete"] = true
+					tm["restart_recovery"] = resumeRestartCommands(id, cpDocID, replayCursor)
+				}
+				resp["truncation"] = tm
 				resp["incomplete"] = tr.incomplete
 			}
 
@@ -1700,14 +1809,16 @@ var mcpTools = map[string]mcpTool{
 			}
 			reqSeen := map[string]bool{}
 			required := []string{}
+			requiredDropped := 0
 			add := func(msg string) {
-				if msg == "" || reqSeen[msg] || len(required) >= 6 {
-					return
-				}
-				reqSeen[msg] = true
 				// Commands carry identifiers; a truncated command is worse
-				// than a shorter list, so keep each one complete.
-				required = append(required, msg)
+				// than a shorter list, so keep each one complete and dedupe
+				// bare/explanatory variants by resource.
+				var dropped bool
+				required, dropped = appendRequiredCommand(required, reqSeen, msg, 8)
+				if dropped {
+					requiredDropped++
+				}
 			}
 			add("get_task " + id)
 			if cpDoc != "" {
@@ -1738,7 +1849,9 @@ var mcpTools = map[string]mcpTool{
 					"id": view.ID, "status": view.Status,
 					"next_action": runePrefix(view.NextAction, limit),
 				}
-				if p := runePrefix(view.Plan, limit); p != "" {
+				// task.plan is an identifier: include it whole when it fits,
+				// otherwise rely on plans.refs and the required get_task read.
+				if p := view.Plan; p != "" && len([]rune(p)) <= limit {
 					taskFB["plan"] = p
 				}
 				if b := fallbackBlocker(view.Blocker, limit); b != nil {
@@ -1761,9 +1874,17 @@ var mcpTools = map[string]mcpTool{
 					},
 					"truncation": map[string]any{
 						"overall_applied": true, "max_bytes": maxBytes,
-						"required_retrieval": required, "do_not_act_until_required_reads": true,
-						"incomplete": true,
+						"required_retrieval":              required,
+						"required_retrieval_dropped":      tr.requiredDropped + requiredDropped,
+						"required_retrieval_complete":     tr.requiredDropped+requiredDropped == 0,
+						"do_not_act_until_required_reads": true,
+						"incomplete":                      true,
 					},
+				}
+				if tr.requiredDropped+requiredDropped > 0 {
+					tm := fb["truncation"].(map[string]any)
+					tm["required_retrieval_incomplete"] = true
+					tm["restart_recovery"] = resumeRestartCommands(id, cpDoc, replayCursor)
 				}
 				if len(planRefs) > 0 {
 					refs := make([]map[string]any, 0, refLimit)
